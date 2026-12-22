@@ -2,7 +2,7 @@
 """skill-yonetici: bir kaynağı geçici klasöre indirir ve incelemeye hazırlar.
 
 Hiçbir şey kurmaz, indirdiği hiçbir dosyayı çalıştırmaz. İndirilenler
-$TMPDIR/skill-yonetici/<damga>-xxxx/skills/<ad>/ altına konur; kurulum (islem.py kur)
+$TMPDIR/skill-yonetici-<uid>/<damga>-xxxx/skills/<ad>/ altına konur; kurulum (islem.py kur)
 yalnızca buradan ve buradaki manifest.json'daki parmak iziyle eşleşirse yapılır.
 
 Kullanım:
@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import gzip
 import os
 import re
 import shutil
@@ -34,6 +35,10 @@ import ortak as o  # noqa: E402
 
 LIMIT_ARSIV_ACILMIS = 60 * 1024 * 1024
 LIMIT_ARSIV_DOSYA = 5000
+LIMIT_GIT = 300 * 1024 * 1024  # geçici git deposunun diskte kaplayabileceği yer
+LIMIT_FARK_DOSYA = 20_000  # bir dosyanın gösterilen farkı (karakter)
+LIMIT_FARK_TOPLAM = 80_000
+LIMIT_FARK_GIRDI = 512 * 1024  # bundan büyük dosyada fark hesaplanmaz
 LIMIT_TEK_DOSYA = 1024 * 1024
 LIMIT_SECIM = 20
 ARSIV_UZANTILARI = (".zip", ".tar.gz", ".tgz", ".tar")
@@ -41,20 +46,33 @@ HEX = re.compile(r"^[0-9a-fA-F]{7,40}$")
 SURUM = re.compile(r"^v?\d+(\.\d+){0,3}([-+][0-9A-Za-z.-]+)?$")
 KISA = re.compile(r"^([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)(?:@(.+))?$")
 ATLA = {"node_modules", ".git"}
+# ortak.git'in güvenli ayarlarına ek olarak, indirilen depo için
 GUVENLI_C = [
-    "-c", "protocol.ext.allow=never", "-c", "protocol.file.allow=never", "-c", "core.hooksPath=/dev/null",
-    "-c", "core.symlinks=false", "-c", "core.fsmonitor=false", "-c", "advice.detachedHead=false",
+    "-c", "core.symlinks=false", "-c", "advice.detachedHead=false",
     "-c", "submodule.recurse=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false",
 ]
 
 
 def g(args: list[str], cwd: Path, timeout: int = 120, girdi: str | None = None):
-    return o.git(GUVENLI_C + args, cwd, timeout=timeout, girdi=girdi)
+    return o.git(GUVENLI_C + args, cwd, timeout=timeout, girdi=girdi, disk_siniri=LIMIT_GIT)
 
 
 # ---------------------------------------------------------------- kaynağı çözme
 
+def arsiv_uzantisi(url: str) -> str | None:
+    yol = urllib.parse.urlsplit(url).path.lower()
+    return next((u for u in ARSIV_UZANTILARI if yol.endswith(u)), None)
+
+
 def coz(girdi: str) -> dict:
+    k = _coz(girdi)
+    if k["tur"] == "git":
+        o.depo_dogrula(k["depo"])
+        o.ref_dogrula(k["ref"])
+    return k
+
+
+def _coz(girdi: str) -> dict:
     s = girdi.strip()
     k = {"girdi": s, "tur": None, "depo": None, "sahip_depo": None, "ref": None, "ref_yol": None,
          "skill": None, "url": None, "yol": None}
@@ -76,11 +94,7 @@ def coz(girdi: str) -> dict:
         return k
 
     if s.startswith("git@") or s.startswith("ssh://"):
-        k.update(tur="git", depo=s)
-        gh = o.github_ayir(s)
-        if gh:
-            k["sahip_depo"] = f"{gh[0]}/{gh[1]}"
-        return k
+        raise o.Hata("SSH adresleri kabul edilmez; aynı deponun https:// adresini ver")
 
     if not sema:
         m = KISA.match(s)
@@ -114,6 +128,8 @@ def coz(girdi: str) -> dict:
         sahip, depo = parca[0], re.sub(r"\.git$", "", parca[1])
         k.update(depo=f"https://github.com/{sahip}/{depo}.git", sahip_depo=f"{sahip}/{depo}")
         if len(parca) >= 3 and parca[2] == "archive":
+            if not arsiv_uzantisi(s):
+                raise o.Hata("GitHub arşiv adresi .zip ya da .tar.gz ile bitmeli")
             k.update(tur="arsiv-url", url=s)
         elif len(parca) >= 4 and parca[2] in ("tree", "blob"):
             k.update(tur="git", ref_yol="/".join(parca[3:]))
@@ -152,6 +168,15 @@ def coz(girdi: str) -> dict:
 
 # ---------------------------------------------------------------- yardımcılar
 
+class _YalnizcaHttps(urllib.request.HTTPRedirectHandler):
+    """Zincirdeki her yönlendirmeyi denetler; aradaki http adımı da reddedilir."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not newurl.lower().startswith("https://"):
+            raise o.Hata("Adres https dışı bir yere yönlendirdi, indirme durduruldu")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def desen(yol: str) -> str:
     """sparse-checkout (gitignore biçimi) için kökten bağlı, kaçışlı desen."""
     return "/" + re.sub(r"([\\*?\[\]!# ])", r"\\\1", yol)
@@ -170,7 +195,7 @@ def guvenli_yol(ad: str) -> Path:
 def url_indir(url: str, hedef: Path, limit: int) -> int:
     istek = urllib.request.Request(url, headers={"User-Agent": "skill-yonetici"})
     try:
-        with urllib.request.urlopen(istek, timeout=60) as r:
+        with urllib.request.build_opener(_YalnizcaHttps).open(istek, timeout=60) as r:
             son = r.geturl() or url
             if not son.startswith("https://"):
                 raise o.Hata("Adres https dışı bir yere yönlendirdi, indirme durduruldu")
@@ -194,13 +219,33 @@ def url_indir(url: str, hedef: Path, limit: int) -> int:
         raise o.Hata(f"İndirilemedi: {e}") from None
 
 
+def _tar_hazirla(arsiv: Path, hedef: Path) -> None:
+    """gzip'i sınırlı biçimde açar: tarfile, başlıktaki dev bir adı denetimden önce belleğe alabilir."""
+    sinir = LIMIT_ARSIV_ACILMIS + LIMIT_ARSIV_DOSYA * 2048  # içerik + tar başlıkları
+    with open(arsiv, "rb") as f:
+        sikistirilmis = f.read(2) == b"\x1f\x8b"
+    toplam = 0
+    with (gzip.open(arsiv, "rb") if sikistirilmis else open(arsiv, "rb")) as kaynak, open(hedef, "wb") as cikis:
+        while parca := kaynak.read(1024 * 1024):
+            toplam += len(parca)
+            if toplam > sinir:
+                raise o.Hata(f"Arşivin açılmış boyutu {o.boyut_metni(LIMIT_ARSIV_ACILMIS)} sınırını aşıyor")
+            cikis.write(parca)
+
+
 def arsiv_ac(arsiv: Path, hedef: Path) -> None:
+    try:
+        _arsiv_ac(arsiv, hedef)
+    except o.Hata:
+        raise
+    except Exception as e:  # bozuk, yarım, şifreli ya da aynı adı iki kez içeren arşiv
+        raise o.Hata(f"Arşiv açılamadı ({type(e).__name__}): {e}") from None
+
+
+def _arsiv_ac(arsiv: Path, hedef: Path) -> None:
     hedef.mkdir(parents=True)
     if arsiv.name.lower().endswith(".zip"):
-        try:
-            z = zipfile.ZipFile(arsiv)
-        except zipfile.BadZipFile as e:
-            raise o.Hata(f"Zip açılamadı: {e}") from None
+        z = zipfile.ZipFile(arsiv)
         with z:
             bilgiler = z.infolist()
             if len(bilgiler) > LIMIT_ARSIV_DOSYA:
@@ -218,10 +263,9 @@ def arsiv_ac(arsiv: Path, hedef: Path) -> None:
                 with z.open(i) as kaynak, open(hedef / yol, "xb") as f:
                     shutil.copyfileobj(kaynak, f)
         return
-    try:
-        t = tarfile.open(arsiv)
-    except tarfile.TarError as e:
-        raise o.Hata(f"Arşiv açılamadı: {e}") from None
+    acilan = hedef.with_name(hedef.name + ".tar")
+    _tar_hazirla(arsiv, acilan)
+    t = tarfile.open(acilan, "r:")
     with t:
         uyeler, toplam = [], 0
         for m in t:
@@ -238,6 +282,7 @@ def arsiv_ac(arsiv: Path, hedef: Path) -> None:
             elif m.isdir():
                 uyeler.append(m)
         t.extractall(hedef, members=uyeler, filter="data")
+    acilan.unlink()
 
 
 def kopyala(kaynak: Path, hedef: Path) -> None:
@@ -264,7 +309,7 @@ def ref_yol_coz(depo: str, ref_yol: str, cwd: Path):
         parcalar = parcalar[2:]
     if re.fullmatch(r"[0-9a-fA-F]{40}", parcalar[0]):
         return parcalar[0], "/".join(parcalar[1:])
-    kod, out, _ = g(["ls-remote", "--heads", "--tags", depo], cwd, timeout=60)
+    kod, out, _ = g(["ls-remote", "--heads", "--tags", "--", depo], cwd, timeout=60)
     refler = set()
     for satir in out.splitlines():
         ad = satir.split("\t")[-1]
@@ -276,6 +321,14 @@ def ref_yol_coz(depo: str, ref_yol: str, cwd: Path):
         if aday in refler:
             return aday, "/".join(parcalar[i:])
     return parcalar[0], "/".join(parcalar[1:])
+
+
+def _utf8_mi(yol: str) -> bool:
+    try:
+        yol.encode("utf-8")
+        return True
+    except UnicodeEncodeError:
+        return False
 
 
 def git_listele(k: dict, gecici: Path, derinlik: int):
@@ -290,6 +343,7 @@ def git_listele(k: dict, gecici: Path, derinlik: int):
     if k["ref_yol"]:
         ref, alt = ref_yol_coz(k["depo"], k["ref_yol"], repo)
         k["ref"] = k["ref"] or ref
+    o.ref_dogrula(k["ref"])
     kod, _, err = g(["fetch", "-q", f"--depth={derinlik}", "--filter=blob:none", "--no-tags",
                      "--no-recurse-submodules", "origin", k["ref"] or "HEAD"], repo, timeout=180)
     if kod != 0:
@@ -312,7 +366,9 @@ def git_listele(k: dict, gecici: Path, derinlik: int):
             mod, tur, _oid = meta.split()
             girdiler.append((mod, tur, yol))
     dizinler = sorted({"/".join(y.split("/")[:-1]) for m, t, y in girdiler
-                       if t == "blob" and y.split("/")[-1] == "SKILL.md" and not set(y.split("/")[:-1]) & ATLA})
+                       if t == "blob" and y.split("/")[-1] == "SKILL.md" and not set(y.split("/")[:-1]) & ATLA
+                       and _utf8_mi(y)})
+    okunamayan = sum(1 for m, t, y in girdiler if t == "blob" and y.split("/")[-1] == "SKILL.md" and not _utf8_mi(y))
     # 1. aşama: yalnızca SKILL.md dosyaları
     sc = repo / ".git" / "info" / "sparse-checkout"
     sc.parent.mkdir(parents=True, exist_ok=True)
@@ -334,10 +390,11 @@ def git_listele(k: dict, gecici: Path, derinlik: int):
             "dosya_sayisi": sum(1 for m, t, y in alti if t == "blob"),
             "symlink": [y for m, t, y in alti if m == "120000"][:5],
             "alt_modul": [y for m, t, y in alti if m == "160000"][:5],
+            "bozuk_ad": sum(1 for m, t, y in alti if not _utf8_mi(y)),
             "ic_ice": [b for b in dizinler if b != d and (d == "" or b.startswith(d + "/"))][:5],
             "gizli_klasorde": any(p.startswith(".") for p in d.split("/") if p),
         })
-    bilgi = {"commit": sha, "commit_tarihi": tarih.strip() or None, "varsayilan_dal": varsayilan}
+    bilgi = {"commit": sha, "commit_tarihi": tarih.strip() or None, "varsayilan_dal": varsayilan, "okunamayan_klasor": okunamayan}
     return bilgi, liste, {"repo": repo, "sha": sha, "alt": alt}
 
 
@@ -413,6 +470,8 @@ def sec(liste: list[dict], skill_f: list[str], yol_f: list[str]) -> tuple[list[d
     secilen, bulunamayan = [], []
     for f in yol_f:
         f = f.strip("/")
+        if f == "SKILL.md":  # skill deponun kökünde
+            f = ""
         eslesen = [s for s in liste if s["alt_yol"] == f]
         if not eslesen and f.endswith("/SKILL.md"):
             eslesen = [s for s in liste if s["alt_yol"] == f[: -len("/SKILL.md")]]
@@ -422,7 +481,7 @@ def sec(liste: list[dict], skill_f: list[str], yol_f: list[str]) -> tuple[list[d
         if eslesen:
             secilen += [s for s in eslesen if s not in secilen]
         else:
-            bulunamayan.append(f)
+            bulunamayan.append(f or "SKILL.md")
     for f in skill_f:
         eslesen = [s for s in liste if f in (s["ad"], s["dizin_adi"]) or o.slug(f) in (o.slug(s["ad"]), o.slug(s["dizin_adi"]))]
         if eslesen:
@@ -449,24 +508,30 @@ def incele(klasor: Path, s: dict) -> dict:
 
 
 def karsilastir(eski: Path, yeni: Path, yeni_risk: dict) -> dict:
+    """Farkı gösterir. Eksik gösterilen her dosya adıyla döner: kesilen (farkın başı var), gosterilmeyen (hiç yok)."""
     f = o.fark(eski, yeni)
-    diffler, toplam, kesildi = {}, 0, False
-    for rel in f["degisen"] + f["eklenen"]:
+    diffler, toplam, kesilen, gosterilmeyen = {}, 0, [], []
+    for rel in sorted(f["degisen"] + f["eklenen"], key=lambda r: (r != "SKILL.md", r)):
         a, b = eski / rel, yeni / rel
         if (a.exists() and o.ikili_mi(a)) or (b.exists() and o.ikili_mi(b)):
             diffler[rel] = "(ikili dosya, fark gösterilemiyor)"
             continue
+        if toplam >= LIMIT_FARK_TOPLAM or any(p.exists() and p.stat().st_size > LIMIT_FARK_GIRDI for p in (a, b)):
+            gosterilmeyen.append(rel)
+            continue
         a_s = a.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True) if a.exists() else []
         b_s = b.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
         d = "".join(difflib.unified_diff(a_s, b_s, f"kurulu/{rel}", f"yeni/{rel}", n=2))
-        if toplam + len(d) > 80_000:
-            kesildi = True
-            break
-        diffler[rel] = d[:20_000]
-        toplam += len(d)
+        sinir = min(LIMIT_FARK_DOSYA, LIMIT_FARK_TOPLAM - toplam)
+        if len(d) > sinir:
+            kesilen.append(rel)
+        diffler[rel] = d[:sinir]
+        toplam += len(diffler[rel])
     eski_risk = o.risk_tara(eski)
     return {
-        "ayni": not any(f.values()), **f, "diffler": diffler, "kesildi": kesildi,
+        "ayni": not any(f.values()), **f, "diffler": diffler, "kesildi": bool(kesilen or gosterilmeyen),
+        "kesilen_dosyalar": kesilen, "gosterilmeyen_dosyalar": gosterilmeyen,
+        "yeni_klasor": str(yeni),
         "risk_kurulu": eski_risk["on_degerlendirme"], "risk_yeni": yeni_risk["on_degerlendirme"],
         "yeni_risk_kategorileri": sorted(set(yeni_risk["ozet"]) - set(eski_risk["ozet"])),
     }
@@ -497,13 +562,15 @@ def isle(k: dict, gecici: Path, a) -> dict:
     ctx = None
     if k["tur"] == "git":
         gb, liste, ctx = git_listele(k, gecici, 100 if a.onceki_commit else 1)
+        if gb.pop("okunamayan_klasor"):
+            uyarilar.append("Klasör adı UTF-8 olmayan skill'ler listelenmedi")
         kaynak.update(gb, ref=k["ref"])
         if ctx["alt"]:
             a.yol.append(ctx["alt"])
         kok = None
     elif k["tur"] in ("arsiv-url", "yerel-arsiv"):
         if k["tur"] == "arsiv-url":
-            arsiv = gecici / ("indirilen" + next(u for u in ARSIV_UZANTILARI if k["url"].lower().split("?")[0].endswith(u)))
+            arsiv = gecici / ("indirilen" + arsiv_uzantisi(k["url"]))
             url_indir(k["url"], arsiv, o.LIMIT_INDIRME)
         else:
             arsiv = Path(k["yol"])
@@ -551,6 +618,8 @@ def isle(k: dict, gecici: Path, a) -> dict:
         neden = None
         if s["symlink"]:
             neden = "symlink içeriyor (" + ", ".join(s["symlink"][:3]) + ")"
+        elif s.get("bozuk_ad"):
+            neden = f"adı UTF-8 olmayan {s['bozuk_ad']} dosya içeriyor"
         elif s["dosya_sayisi"] > o.LIMIT_DOSYA:
             neden = f"{s['dosya_sayisi']} dosya içeriyor; sınır {o.LIMIT_DOSYA}"
         elif not o.AD_DESENI.match(s["ad"]):
@@ -570,8 +639,7 @@ def isle(k: dict, gecici: Path, a) -> dict:
     for s in uygun:
         kaynak_klasor = kok / s["alt_yol"] if s["alt_yol"] else kok
         hedef = hedef_kok / s["ad"]
-        kopyala(kaynak_klasor, hedef)
-        bilgi_ = o.klasor_bilgisi(hedef, en_cok=0)
+        bilgi_ = o.klasor_bilgisi(kaynak_klasor, en_cok=0)  # sınırlar kopyalamadan önce
         neden = None
         if bilgi_["symlinkler"]:
             neden = "symlink içeriyor"
@@ -579,12 +647,12 @@ def isle(k: dict, gecici: Path, a) -> dict:
             neden = f"boyutu {o.boyut_metni(bilgi_['boyut'])}; sınır {o.boyut_metni(o.LIMIT_ACILMIS)}"
         elif bilgi_["dosya_sayisi"] > o.LIMIT_DOSYA:
             neden = f"{bilgi_['dosya_sayisi']} dosya; sınır {o.LIMIT_DOSYA}"
-        elif not (hedef / "SKILL.md").is_file():
+        elif not (kaynak_klasor / "SKILL.md").is_file():
             neden = "SKILL.md yok"
         if neden:
-            shutil.rmtree(hedef, ignore_errors=True)
             sonuc_skills.append({"ad": s["ad"], "alt_yol": s["alt_yol"], "durum": "reddedildi", "neden": neden})
             continue
+        kopyala(kaynak_klasor, hedef)
         r = incele(hedef, s)
         r["agac"] = agac_oid(ctx, s["alt_yol"]) if ctx else None
         if s["alt_modul"]:
@@ -629,7 +697,9 @@ def main() -> int:
     try:
         k = coz(a.kaynak)
         if a.ref:
-            k["ref"] = a.ref
+            k["ref"] = o.ref_dogrula(a.ref)
+        if a.onceki_commit and not HEX.match(a.onceki_commit):
+            raise o.Hata("--onceki-commit bir commit numarası olmalı")
         if k["skill"]:
             a.skill.append(k["skill"])
         if a.bilgi:
@@ -651,4 +721,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(o.json_ana(main))

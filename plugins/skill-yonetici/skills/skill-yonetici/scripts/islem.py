@@ -16,17 +16,20 @@ Komutlar:
   onay-kontrol --ad AD        salt okunur: dosya onaylanan sürümle aynı mı, değilse fark
   ilk-kullanim-tamam
   temizle      --klasor DIR | --hepsi    getir.py'nin geçici klasörlerini siler
-Ortak: --proje DIR (varsayılan çalışma klasörü), --claude-dir DIR (test), --kuru
+Ortak: --proje DIR (varsayılan çalışma klasörü), --kuru. Testte CLAUDE_CONFIG_DIR ile başka bir klasör kullanılır.
 A (açılış): ben-cagirinca | claude-gerektiginde | kapali
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 from pathlib import Path
 
 sys.dont_write_bytecode = True  # skill klasörüne __pycache__ yazılmasın
@@ -38,8 +41,7 @@ ACILISLAR = ("ben-cagirinca", "claude-gerektiginde", "kapali")
 
 class Baglam:
     def __init__(self, a):
-        self.claude = o.claude_dizini(a.claude_dir)
-        self.ev = o.ev_dizini(self.claude)
+        self.claude = o.claude_dizini()
         self.proje = o.proje_dizini(a.proje)
         self.git_kok = o.git_koku(self.proje)
         self.veri = o.veri_dizini(self.claude)
@@ -64,8 +66,34 @@ def ayar_dosyasi(b: Baglam, yer: str, proje: Path | None = None) -> Path:
     return b.claude / "settings.json" if yer == "global" else (proje or b.proje) / ".claude" / "settings.local.json"
 
 
+def ad_dogrula(ad: str) -> str:
+    """--ad bir yola eklenir; skills klasörünün dışını ya da tamamını gösteremeyecek tek bir ad olmalı."""
+    if not ad.strip() or ad.startswith(".") or ad.casefold() == "synced" or re.search(r"[/\\\x00-\x1f]", ad):
+        raise o.Hata(f"Geçersiz skill adı: {ad[:80]!r}. Envanterdeki klasör adını (dizin_adi) ver.")
+    return ad
+
+
+def yer_dogrula(b: Baglam, yer: str) -> Path | None:
+    """yer 'proje' ise çalışılacak proje klasörü. Ev klasörü ve proje dışına çıkan .claude/skills reddedilir."""
+    if yer == "global":
+        return None
+    p = b.proje
+    if not p.is_dir():
+        raise o.Hata(f"Proje klasörü bulunamadı: {p}")
+    if o.ev_ya_da_claude_mi(p, b.claude):
+        raise o.Hata("Çalışma klasörü bir proje değil (ev klasörü). Projeyi açıp skill'i orada çağır ya da 'Her yerde' seç.")
+    kok = b.git_kok if b.git_kok and p.is_relative_to(b.git_kok) else p
+    if not (p / ".claude" / "skills").resolve().is_relative_to(kok):
+        raise o.Hata("Projenin .claude/skills klasörü proje dışını gösteren bir symlink; işlem yapılmadı.")
+    return p
+
+
 def proje_dogrula(b: Baglam, p: Path, ekip: bool = False) -> None:
-    if p in (b.ev, b.claude, b.ev.parent, Path("/")):
+    if not p.is_dir():
+        raise o.Hata(f"Proje klasörü bulunamadı: {p}")
+    if p == b.proje:
+        yer_dogrula(b, "proje")
+    if o.ev_ya_da_claude_mi(p, b.claude):
         raise o.Hata("Çalışma klasörü bir proje değil (ev klasörü). Projeyi açıp skill'i orada çağır ya da 'Her yerde' seç.")
     if o.gecici_oturum_mu(p):
         raise o.Hata("Bu oturum klasörsüz (geçici); oturum silinince klasörü de silinir. "
@@ -75,12 +103,22 @@ def proje_dogrula(b: Baglam, p: Path, ekip: bool = False) -> None:
 
 
 def goreli_satir(kok: Path, yol: Path) -> str:
-    return "/" + Path(yol).relative_to(kok).as_posix()
+    return "/" + o.gitignore_deseni(Path(yol).relative_to(kok).as_posix())
 
 
 def yok_sayiliyor_mu(kok: Path, yol: Path) -> bool:
     kod, _, _ = o.git(["check-ignore", "-q", "--", Path(yol).relative_to(kok).as_posix()], kok)
     return kod == 0
+
+
+def satir_etkili_mi(kok: Path, satir: str, yol: str | None) -> bool:
+    """Exclude satırı dosyada ve git gerçekten yok sayıyor. 1: yok saymıyor; 128: git söyleyemiyor (ör. symlink altı)."""
+    if not o.exclude_var_mi(kok, satir):
+        return False
+    if not yol:
+        return True
+    kod, _, _ = o.git(["check-ignore", "-q", "--no-index", "--", Path(yol).relative_to(kok).as_posix()], kok)
+    return kod != 1
 
 
 def izleniyor_mu(kok: Path, yol: Path) -> bool:
@@ -97,8 +135,8 @@ def fm_adi(klasor: Path) -> str:
 def skill_bul(b: Baglam, yer: str, ad: str, proje: Path | None = None):
     """(klasör, skill adı) ya da None. Klasör adına, bulunamazsa SKILL.md'deki ada göre arar."""
     d = skills_dizini(b, yer, proje)
-    aday = d / ad
-    if aday.exists() or aday.is_symlink():
+    aday = d / ad_dogrula(ad)
+    if aday.is_dir() or aday.is_symlink():
         return aday, fm_adi(aday)
     if d.is_dir():
         for k in sorted(d.iterdir()):
@@ -107,7 +145,37 @@ def skill_bul(b: Baglam, yer: str, ad: str, proje: Path | None = None):
     return None
 
 
+def skill_mi_dogrula(yol: Path) -> None:
+    if not (yol / "SKILL.md").is_file():
+        raise o.Hata(f"{o.kisa_yol(yol)} içinde SKILL.md yok; skill olmayabilir, dokunulmadı")
+
+
+def mevcut_ayarlar(b: Baglam, yer: str, proje: Path | None, ad: str, girdi: dict | None) -> dict[str, str]:
+    """Skill'in açılışını belirleyen ayar girdileri (dosya -> değer); yedeğe yazılır, kaldırınca silinir."""
+    dosyalar = [ayar_dosyasi(b, yer, proje)] + [Path(p) / ".claude" / "settings.local.json"
+                                                for p in ((girdi or {}).get("proje_ayarlari") or {})]
+    degerler = {str(d): o.override_oku(d, ad) for d in dosyalar}
+    return {d: v for d, v in degerler.items() if v is not None}
+
+
+def mevcut_exclude(b: Baglam, yer: str, yol: Path) -> dict | None:
+    if yer != "proje" or not b.git_kok:
+        return None
+    satir = goreli_satir(b.git_kok, yol) + "/"
+    return {"kok": str(b.git_kok), "satir": satir} if o.exclude_var_mi(b.git_kok, satir) else None
+
+
+def yedek_yollari(b: Baglam, kok_ad: str, yer: str) -> tuple[Path, Path]:
+    """(arşiv, bilgi dosyası). Aynı saniyede alınan ikinci yedek ilkinin üzerine yazılmaz."""
+    d, taban, n = b.veri / "yedekler", f"{kok_ad}__{yer}__{b.damga}", 1
+    while (d / f"{taban}.tar.gz").exists():
+        n += 1
+        taban = f"{kok_ad}__{yer}__{b.damga}-{n}"
+    return d / f"{taban}.tar.gz", d / f"{taban}.json"
+
+
 def kaynak_dogrula(yol: str):
+    o.gecici_kok_dogrula()
     kaynak = Path(yol).expanduser().resolve()
     if not kaynak.is_dir() or not o.gecici_icinde_mi(kaynak):
         raise o.Hata("Kurulum yalnızca getir.py'nin indirdiği geçici klasörden yapılır")
@@ -158,7 +226,7 @@ def yerel_ayar_git_disi(b: Baglam, proje: Path) -> None:
     if any(x["tur"] == "exclude-ekle" and x["satir"] == satir and x["kok"] == str(kok) for x in b.adimlar):
         return
     b.ekle("exclude-ekle", f"{o.kisa_yol(o.exclude_yolu(kok))}: '{satir}' satırı eklenir (ayar dosyası git'e girmesin)",
-           kok=str(kok), satir=satir)
+           kok=str(kok), satir=satir, yol=str(dosya))
 
 
 def acilis_adimlari(b: Baglam, ad: str, hedef: str, proje: Path | None, acilis: str) -> None:
@@ -218,7 +286,7 @@ def plan_kur(b: Baglam, a) -> None:
     if a.kapsam == "proje-kisisel" and b.git_kok and not yok_sayiliyor_mu(b.git_kok, hedef / "SKILL.md"):
         satir = goreli_satir(b.git_kok, hedef) + "/"
         b.ekle("exclude-ekle", f"{o.kisa_yol(o.exclude_yolu(b.git_kok))}: '{satir}' satırı eklenir (git status'ta görünmesin)",
-               kok=str(b.git_kok), satir=satir)
+               kok=str(b.git_kok), satir=satir, yol=str(hedef / "SKILL.md"))
     if a.kapsam == "proje-ekip":
         b.uyarilar.append("Dosyalar projeye kopyalanır ama git'e eklenmez; commit/PR ayrı bir adımdır.")
         if yok_sayiliyor_mu(b.git_kok, hedef / "SKILL.md"):
@@ -245,7 +313,7 @@ def plan_kur(b: Baglam, a) -> None:
 
 def plan_kaldir(b: Baglam, a) -> None:
     yer = a.yer
-    proje = b.proje if yer == "proje" else None
+    proje = yer_dogrula(b, yer)
     bulunan = skill_bul(b, yer, a.ad, proje)
     if not bulunan:
         nerede = "her yerde (kişisel skill'ler)" if yer == "global" else "bu projede"
@@ -253,38 +321,32 @@ def plan_kaldir(b: Baglam, a) -> None:
     yol, ad = bulunan
     gercek = yol.resolve()
     npx = yol.is_symlink() and "/.agents/skills/" in str(gercek) + "/"
+    if not (yol / "SKILL.md").is_file():
+        b.uyarilar.append("Klasörde SKILL.md yok; bozuk bir skill ya da başka bir klasör olabilir. Silmeden önce içine bak.")
     anahtar = o.kayit_anahtari(yer, str(proje) if proje else None, ad)
     girdi = kayit_girdisi(b, anahtar)
-    ayarlar = {}
-    dosyalar = [ayar_dosyasi(b, yer, proje)] + [Path(p) / ".claude" / "settings.local.json"
-                                                for p in ((girdi or {}).get("proje_ayarlari") or {})]
-    for d in dosyalar:
-        v = o.override_oku(d, ad)
-        if v is not None:
-            ayarlar[str(d)] = v
-    exclude = None
-    if yer == "proje" and b.git_kok:
-        satir = goreli_satir(b.git_kok, yol) + "/"
-        if o.exclude_var_mi(b.git_kok, satir):
-            exclude = {"kok": str(b.git_kok), "satir": satir}
+    ayarlar = mevcut_ayarlar(b, yer, proje, ad, girdi)
+    exclude = mevcut_exclude(b, yer, yol)
     kaynak_turu = "npx-skills" if npx else (girdi or {}).get("kuran") or "elle"
     bilgi = o.klasor_bilgisi(gercek, en_cok=0)
-    taban = f"{yol.name}__{yer}__{b.damga}"
-    arsiv = b.veri / "yedekler" / f"{taban}.tar.gz"
+    arsiv, meta_yolu = yedek_yollari(b, yol.name, yer)
     meta = {"ad": ad, "kok_ad": yol.name, "yer": yer, "yol": str(yol), "proje": str(proje) if proje else None,
             "zaman": b.zaman, "neden": a.neden or "kaldirma", "kaynak": kaynak_turu,
             "symlink_hedefi": str(gercek) if yol.is_symlink() else None, "ayarlar": ayarlar, "exclude": exclude,
             "kayit": girdi, "anahtar": anahtar, "dosya_sayisi": bilgi["dosya_sayisi"], "boyut": bilgi["boyut"]}
     ek = ", .git dahil" if (gercek / ".git").exists() else ""
     b.ekle("yedekle", f"Yedek alınır: {bilgi['dosya_sayisi']} dosya ({o.boyut_metni(bilgi['boyut'])}{ek}) → {o.kisa_yol(arsiv)}",
-           kaynak=str(gercek), kok_ad=yol.name, arsiv=str(arsiv), meta_yolu=str(b.veri / "yedekler" / f"{taban}.json"), meta=meta)
-    if npx:
-        komut = ["npx", "--yes", o.NPX_SKILLS, "remove", yol.name, "-a", "claude-code", "-y"] + (["-g"] if yer == "global" else [])
+           kaynak=str(gercek), kok_ad=yol.name, arsiv=str(arsiv), meta_yolu=str(meta_yolu), meta=meta)
+    if npx and yer == "global":
+        komut = ["npx", "--yes", o.NPX_SKILLS, "remove", yol.name, "-a", "claude-code", "-y", "-g"]
         b.ekle("npx-kaldir", f"npx skills ile kaldırılır (aracın kilit dosyası tutarlı kalsın diye): {' '.join(komut)}",
-               komut=komut, cwd=str(proje or b.ev), yol=str(yol))
+               komut=komut, yol=str(yol))
     else:
         b.ekle("sil", f"Silinir: {o.kisa_yol(yol)}" + (" (yalnızca symlink; hedefi yerinde kalır)" if yol.is_symlink() else ""),
-               yol=str(yol))
+               yol=str(yol), kok=str(yol.parent))
+        if npx:
+            b.uyarilar.append(f"Skill npx skills ile kurulmuş. Yalnızca Claude Code'un gördüğü bağlantı silinir; {o.kisa_yol(gercek)} "
+                              "ve skills-lock.json yerinde kalır. npx, projedeki kodu çalıştırabildiği için burada kullanılmaz.")
     for d, v in ayarlar.items():
         b.ekle("ayar", f"{o.kisa_yol(d)}: skillOverrides[\"{ad}\"] {v} → (kaldırılır)", dosya=d, ad=ad, eski=v, yeni=None)
     if exclude:
@@ -336,13 +398,14 @@ def plan_ayar(b: Baglam, a) -> None:
 
 
 def plan_tasi(b: Baglam, a) -> None:
-    kaynak_proje = b.proje if a.nereden == "proje" else None
+    kaynak_proje = yer_dogrula(b, a.nereden)
     bulunan = skill_bul(b, a.nereden, a.ad, kaynak_proje)
     if not bulunan:
         raise o.Hata(f"'{a.ad}' {'her yerde' if a.nereden == 'global' else 'bu projede'} kurulu görünmüyor")
     yol, ad = bulunan
     if yol.is_symlink():
         raise o.Hata("Bu skill bir symlink (ör. npx skills ile kurulmuş); taşımak için kaldırıp yeniden kur.")
+    skill_mi_dogrula(yol)
     hedef_yer = "global" if a.nereye == "global" else "proje"
     if hedef_yer == "global" and a.nereden == "global":
         raise o.Hata("Skill zaten her yerde çalışıyor")
@@ -360,7 +423,8 @@ def plan_tasi(b: Baglam, a) -> None:
                 b.uyarilar.append("Skill dosyaları zaten git'e eklenmiş (commit'li). Exclude satırı onları gizlemez; "
                                   "git'ten çıkarmak ayrı bir adımdır ve ekibi etkiler.")
             if not yok_sayiliyor_mu(b.git_kok, yol / "SKILL.md"):
-                b.ekle("exclude-ekle", f"'{satir}' satırı eklenir (git status'ta görünmesin)", kok=str(b.git_kok), satir=satir)
+                b.ekle("exclude-ekle", f"'{satir}' satırı eklenir (git status'ta görünmesin)", kok=str(b.git_kok), satir=satir,
+                       yol=str(yol / "SKILL.md"))
         else:
             if o.exclude_var_mi(b.git_kok, satir):
                 b.ekle("exclude-cikar", f"'{satir}' satırı çıkarılır (git'e eklenebilir hale gelir)", kok=str(b.git_kok), satir=satir)
@@ -379,29 +443,27 @@ def plan_tasi(b: Baglam, a) -> None:
     ayni_ad_uyarilari(b, ad, hedef_yer, haric=yol)
     eski_dosya = ayar_dosyasi(b, a.nereden, kaynak_proje)
     eski_deger = o.override_oku(eski_dosya, ad)
-    acilis = o.DEGERDEN_ACILIS.get(eski_deger, "claude-gerektiginde") if eski_deger and eski_deger != "on" else "claude-gerektiginde"
+    # Bu projede fiilen geçerli olan değer: ayar eski yerin dosyasında değil başka bir katmanda da olabilir
+    ayarlar, _ = o.ayarlari_oku(b.claude, None if o.ev_ya_da_claude_mi(b.proje, b.claude) else b.proje)
+    gecerli, _ = o.gecerli_override(ad, ayarlar)
+    acilis = o.DEGERDEN_ACILIS.get(gecerli, "claude-gerektiginde")
     acilis_adimlari(b, ad, hedef_yer, hedef_proje, acilis)
     bilgi = o.klasor_bilgisi(yol, en_cok=0)
-    taban = f"{yol.name}__{a.nereden}__{b.damga}"
-    arsiv = b.veri / "yedekler" / f"{taban}.tar.gz"
+    arsiv, meta_yolu = yedek_yollari(b, yol.name, a.nereden)
+    eski_exclude = mevcut_exclude(b, a.nereden, yol)
     meta = {"ad": ad, "kok_ad": yol.name, "yer": a.nereden, "yol": str(yol), "proje": str(kaynak_proje) if kaynak_proje else None,
             "zaman": b.zaman, "neden": "tasima", "kaynak": (girdi or {}).get("kuran") or "elle", "symlink_hedefi": None,
-            "ayarlar": {str(eski_dosya): eski_deger} if eski_deger is not None else {}, "exclude": None,
+            "ayarlar": mevcut_ayarlar(b, a.nereden, kaynak_proje, ad, girdi), "exclude": eski_exclude,
             "kayit": girdi, "anahtar": eski_anahtar, "dosya_sayisi": bilgi["dosya_sayisi"], "boyut": bilgi["boyut"]}
-    eski_exclude = None
-    if a.nereden == "proje" and b.git_kok:
-        satir = goreli_satir(b.git_kok, yol) + "/"
-        if o.exclude_var_mi(b.git_kok, satir):
-            eski_exclude = {"kok": str(b.git_kok), "satir": satir}
-            meta["exclude"] = eski_exclude
     b.ekle("yedekle", f"Yedek alınır → {o.kisa_yol(arsiv)}", kaynak=str(yol), kok_ad=yol.name, arsiv=str(arsiv),
-           meta_yolu=str(b.veri / "yedekler" / f"{taban}.json"), meta=meta)
+           meta_yolu=str(meta_yolu), meta=meta)
     b.ekle("kopyala", f"{bilgi['dosya_sayisi']} dosya kopyalanır → {o.kisa_yol(hedef)}", kaynak=str(yol), hedef=str(hedef),
            beklenen_parmak_izi=o.parmak_izi(yol))
     if hedef_yer == "proje" and a.nereye == "proje-kisisel" and b.git_kok and not yok_sayiliyor_mu(b.git_kok, hedef / "SKILL.md"):
         satir = goreli_satir(b.git_kok, hedef) + "/"
-        b.ekle("exclude-ekle", f"'{satir}' satırı eklenir (git status'ta görünmesin)", kok=str(b.git_kok), satir=satir)
-    b.ekle("sil", f"Eski yer silinir: {o.kisa_yol(yol)}", yol=str(yol))
+        b.ekle("exclude-ekle", f"'{satir}' satırı eklenir (git status'ta görünmesin)", kok=str(b.git_kok), satir=satir,
+               yol=str(hedef / "SKILL.md"))
+    b.ekle("sil", f"Eski yer silinir: {o.kisa_yol(yol)}", yol=str(yol), kok=str(yol.parent))
     if eski_deger is not None:
         b.ekle("ayar", f"{o.kisa_yol(eski_dosya)}: skillOverrides[\"{ad}\"] {eski_deger} → (kaldırılır)",
                dosya=str(eski_dosya), ad=ad, eski=eski_deger, yeni=None)
@@ -420,13 +482,14 @@ def plan_tasi(b: Baglam, a) -> None:
 
 
 def plan_guncelle(b: Baglam, a) -> None:
-    proje = b.proje if a.yer == "proje" else None
+    proje = yer_dogrula(b, a.yer)
     bulunan = skill_bul(b, a.yer, a.ad, proje)
     if not bulunan:
         raise o.Hata(f"'{a.ad}' kurulu görünmüyor")
     yol, ad = bulunan
     if yol.is_symlink():
         raise o.Hata("Bu skill bir symlink (ör. npx skills ile kurulmuş); yerinde güncellenemez. Kaldırıp yeniden kurmak mümkün.")
+    skill_mi_dogrula(yol)
     kaynak, manifest, m, bilgi = kaynak_dogrula(a.kaynak_klasor)
     if kaynak.name not in (yol.name, ad):
         raise o.Hata(f"İndirilen skill ({kaynak.name}) kurulu olanla ({ad}) aynı değil")
@@ -435,16 +498,16 @@ def plan_guncelle(b: Baglam, a) -> None:
         b.uyarilar.append("İndirilen sürüm kurulu olanla aynı; güncelleme gerekmiyor.")
         return
     bilgi_eski = o.klasor_bilgisi(yol, en_cok=0)
-    taban = f"{yol.name}__{a.yer}__{b.damga}"
-    arsiv = b.veri / "yedekler" / f"{taban}.tar.gz"
+    arsiv, meta_yolu = yedek_yollari(b, yol.name, a.yer)
     anahtar = o.kayit_anahtari(a.yer, str(proje) if proje else None, ad)
     girdi = kayit_girdisi(b, anahtar)
     meta = {"ad": ad, "kok_ad": yol.name, "yer": a.yer, "yol": str(yol), "proje": str(proje) if proje else None,
             "zaman": b.zaman, "neden": "guncelleme-oncesi", "kaynak": (girdi or {}).get("kuran") or "elle",
-            "symlink_hedefi": None, "ayarlar": {}, "exclude": None, "kayit": girdi, "anahtar": anahtar,
+            "symlink_hedefi": None, "ayarlar": mevcut_ayarlar(b, a.yer, proje, ad, girdi),
+            "exclude": mevcut_exclude(b, a.yer, yol), "kayit": girdi, "anahtar": anahtar,
             "dosya_sayisi": bilgi_eski["dosya_sayisi"], "boyut": bilgi_eski["boyut"]}
     b.ekle("yedekle", f"Eski sürümün yedeği → {o.kisa_yol(arsiv)}", kaynak=str(yol), kok_ad=yol.name, arsiv=str(arsiv),
-           meta_yolu=str(b.veri / "yedekler" / f"{taban}.json"), meta=meta)
+           meta_yolu=str(meta_yolu), meta=meta)
     b.ekle("degistir", f"Dosyalar yeni sürümle değiştirilir ({bilgi['dosya_sayisi']} dosya, {o.boyut_metni(bilgi['boyut'])}) → {o.kisa_yol(yol)}",
            kaynak=str(kaynak), hedef=str(yol), beklenen_parmak_izi=m["parmak_izi"])
     k = manifest.get("kaynak") or {}
@@ -463,6 +526,22 @@ def plan_guncelle(b: Baglam, a) -> None:
     b.hatirlatma.append("Açılış ayarı ve çalıştığı yer değişmez. Değişiklik görünmüyorsa: /reload-skills")
 
 
+def yedek_sec(b: Baglam, ad: str, yer: str | None) -> Path:
+    """Ada uyan en yeni yedek: her yerdekiler ve yalnızca bu projeninkiler. İki yerde de varsa seçtirir."""
+    adaylar = [(m, p) for m, p in o.yedekleri_listele(b.claude)
+               if ad in (m.get("ad"), m.get("kok_ad")) and (not yer or m.get("yer") == yer)
+               and (m.get("yer") == "global" or m.get("proje") == str(b.proje))]
+    if not adaylar:
+        raise o.Hata(f"'{ad}' için {'bu yerde' if yer else 'her yerde ya da bu projede'} yedek bulunamadı. "
+                     "Başka bir projenin yedeği için envanterdeki arşiv yolunu --yedek ile ver.")
+    if len({m.get("yer") for m, _ in adaylar}) > 1:
+        liste = "; ".join(f"{o.YER_ETIKETI.get(m['yer'], m['yer'])}, {o.tr_tarih_saat(m.get('zaman'))}: {p}" for m, p in adaylar[:6])
+        raise o.Hata(f"'{ad}' için birden çok yerde yedek var; birini --yedek ile seç: {liste}")
+    if len(adaylar) > 1:
+        b.uyarilar.append(f"{len(adaylar)} yedek var; en yenisi seçildi ({o.tr_tarih_saat(adaylar[0][0].get('zaman'))}).")
+    return adaylar[0][1]
+
+
 def plan_geri_getir(b: Baglam, a) -> None:
     yedekler = b.veri / "yedekler"
     if a.yedek:
@@ -475,13 +554,8 @@ def plan_geri_getir(b: Baglam, a) -> None:
     else:
         if not a.ad:
             raise o.Hata("--yedek ya da --ad gerekli")
-        adaylar = sorted(yedekler.glob(f"{a.ad}__*.json"), reverse=True)
-        if a.yer:
-            adaylar = [p for p in adaylar if f"__{a.yer}__" in p.name]
-        if not adaylar:
-            raise o.Hata(f"'{a.ad}' için yedek bulunamadı")
-        meta_yolu = adaylar[0]
-        arsiv = meta_yolu.parent / (meta_yolu.name.removesuffix(".json") + ".tar.gz")
+        arsiv = yedek_sec(b, a.ad, a.yer)
+        meta_yolu = arsiv.parent / (arsiv.name.removesuffix(".tar.gz") + ".json")
     meta, hata = o.json_oku(meta_yolu)
     if not isinstance(meta, dict) or not arsiv.is_file():
         raise o.Hata(f"Yedek okunamadı: {hata or o.kisa_yol(arsiv)}")
@@ -492,6 +566,9 @@ def plan_geri_getir(b: Baglam, a) -> None:
         raise o.Hata("Yedeğin ait olduğu proje klasörü artık yok")
     ad = meta["ad"]
     for dosya, deger in (meta.get("ayarlar") or {}).items():
+        if not Path(dosya).parent.parent.is_dir():
+            b.uyarilar.append(f"Proje klasörü artık yok, açılış ayarı geri konmadı: {o.kisa_yol(Path(dosya).parent.parent)}")
+            continue
         mevcut = o.override_oku(Path(dosya), ad)
         if mevcut != deger:
             b.ekle("ayar", f"{o.kisa_yol(dosya)}: skillOverrides[\"{ad}\"] {mevcut or '(yok)'} → {deger}",
@@ -500,7 +577,7 @@ def plan_geri_getir(b: Baglam, a) -> None:
            arsiv=str(arsiv), hedef=str(hedef), kok_ad=meta["kok_ad"])
     ex = meta.get("exclude")
     if ex and not o.exclude_var_mi(Path(ex["kok"]), ex["satir"]):
-        b.ekle("exclude-ekle", f"'{ex['satir']}' satırı geri eklenir", kok=ex["kok"], satir=ex["satir"])
+        b.ekle("exclude-ekle", f"'{ex['satir']}' satırı geri eklenir", kok=ex["kok"], satir=ex["satir"], yol=str(hedef / "SKILL.md"))
     if meta.get("kayit"):
         b.ekle("kayit", f"kayit.json: '{ad}' yeniden kurulu olarak işaretlenir", islem="ekle", anahtar=meta["anahtar"],
                veri={**meta["kayit"], "durum": "kurulu", "geri_getirilme": b.zaman})
@@ -513,11 +590,12 @@ def plan_geri_getir(b: Baglam, a) -> None:
 
 def plan_takip(b: Baglam, a) -> None:
     import getir
-    proje = b.proje if a.yer == "proje" else None
+    proje = yer_dogrula(b, a.yer)
     bulunan = skill_bul(b, a.yer, a.ad, proje)
     if not bulunan:
         raise o.Hata(f"'{a.ad}' kurulu görünmüyor")
     yol, ad = bulunan
+    skill_mi_dogrula(yol)
     k = getir.coz(a.kaynak)
     if k["tur"] != "git":
         raise o.Hata("Takip yalnızca git kaynakları için yapılır (GitHub/GitLab adresi ya da sahip/depo)")
@@ -526,8 +604,9 @@ def plan_takip(b: Baglam, a) -> None:
         parca = k["ref_yol"].split("/")
         ref = ref or parca[0]
         alt_yol = "/".join(parca[1:]) or None
-        if alt_yol and alt_yol.endswith("/SKILL.md"):
-            alt_yol = alt_yol[: -len("/SKILL.md")]
+        if alt_yol and (alt_yol == "SKILL.md" or alt_yol.endswith("/SKILL.md")):
+            alt_yol = alt_yol[: -len("SKILL.md")].rstrip("/") or None
+    o.ref_dogrula(ref)
     anahtar = o.kayit_anahtari(a.yer, str(proje) if proje else None, ad)
     girdi = kayit_girdisi(b, anahtar)
     veri = {"depo": k["depo"], "sahip_depo": k["sahip_depo"], "ref": ref, "alt_yol": alt_yol,
@@ -543,7 +622,7 @@ def plan_takip(b: Baglam, a) -> None:
 
 
 def plan_onayla(b: Baglam, a) -> None:
-    yol = b.claude / "skills" / a.ad
+    yol = b.claude / "skills" / ad_dogrula(a.ad)
     if not (yol / "SKILL.md").is_file():
         raise o.Hata(f"'{a.ad}' her yerde kurulu görünmüyor")
     pi = o.parmak_izi(yol)
@@ -567,15 +646,15 @@ def plan_temizle(b: Baglam, a) -> None:
     else:
         raise o.Hata("--klasor ya da --hepsi gerekli")
     for h in hedefler:
-        if h == kok or not o.gecici_icinde_mi(h):
+        if h.parent != kok:
             raise o.Hata(f"Yalnızca skill-yonetici'nin geçici klasörleri silinir: {h}")
         if h.exists():
-            b.ekle("sil", f"Geçici klasör silinir: {h.name}", yol=str(h))
+            b.ekle("sil", f"Geçici klasör silinir: {h.name}", yol=str(h), kok=str(kok))
 
 
 def onay_kontrol(b: Baglam, a) -> dict:
     import getir
-    yol = b.claude / "skills" / a.ad
+    yol = b.claude / "skills" / ad_dogrula(a.ad)
     onay = o.kayit_oku(b.claude).get("onaylar", {}).get(a.ad)
     if not (yol / "SKILL.md").is_file():
         return {"durum": "kurulu-degil", "ad": a.ad}
@@ -598,6 +677,12 @@ def _hazirlik(hedef: Path) -> Path:
     return h
 
 
+def _kopya_dogrula(x: dict, kopya: Path) -> None:
+    """Yerine konmadan önce: kopyalanan, incelenenle aynı mı."""
+    if x.get("beklenen_parmak_izi") and o.parmak_izi(kopya) != x["beklenen_parmak_izi"]:
+        raise o.Hata("Dosyalar onaylanan sürümle aynı değil; hiçbir şey yerine konmadı")
+
+
 def u_kopyala(x: dict, b: Baglam) -> None:
     hedef, kaynak = Path(x["hedef"]), Path(x["kaynak"])
     if hedef.exists() or hedef.is_symlink():
@@ -607,6 +692,7 @@ def u_kopyala(x: dict, b: Baglam) -> None:
         ara = hazirlik / hedef.name
         yoksay = shutil.ignore_patterns(".git") if o.gecici_icinde_mi(kaynak) else None
         shutil.copytree(kaynak, ara, symlinks=True, ignore=yoksay)
+        _kopya_dogrula(x, ara)
         hedef.parent.mkdir(parents=True, exist_ok=True)
         os.rename(ara, hedef)
     finally:
@@ -621,6 +707,7 @@ def u_degistir(x: dict, b: Baglam) -> None:
     try:
         yeni, eski = hazirlik / "yeni", hazirlik / "eski"
         shutil.copytree(x["kaynak"], yeni, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+        _kopya_dogrula(x, yeni)
         os.rename(hedef, eski)
         try:
             os.rename(yeni, hedef)
@@ -631,6 +718,27 @@ def u_degistir(x: dict, b: Baglam) -> None:
         shutil.rmtree(hazirlik, ignore_errors=True)
 
 
+def _yedek_filtresi(uye: tarfile.TarInfo, hedef: str):
+    """Kendi yedeğimiz: symlink'ler (ör. .venv/bin/python3 → /usr/bin/python3) olduğu gibi geri konur.
+    Diğer her şey, yazılacağı yer dahil, Python'un güvenli açma kurallarından geçer."""
+    return tarfile.tar_filter(uye, hedef) if uye.issym() else tarfile.data_filter(uye, hedef)
+
+
+def _tam_dokum(k: Path) -> dict[str, str]:
+    """göreli yol -> içerik özeti ya da symlink hedefi (.git dahil); yedeği kaynakla karşılaştırmak için."""
+    sonuc = {}
+    for kok, dizinler, adlar in os.walk(k, followlinks=False):
+        for a in dizinler + adlar:
+            p = Path(kok) / a
+            rel = str(p.relative_to(k))
+            if p.is_symlink():
+                sonuc[rel] = "→ " + os.readlink(p)
+            elif p.is_file():
+                with open(p, "rb") as f:
+                    sonuc[rel] = hashlib.file_digest(f, "sha256").hexdigest()
+    return sonuc
+
+
 def u_ac(x: dict, b: Baglam) -> None:
     hedef = Path(x["hedef"])
     if hedef.exists() or hedef.is_symlink():
@@ -638,7 +746,7 @@ def u_ac(x: dict, b: Baglam) -> None:
     hazirlik = _hazirlik(hedef)
     try:
         with tarfile.open(x["arsiv"]) as t:
-            t.extractall(hazirlik, filter="data")
+            t.extractall(hazirlik, filter=_yedek_filtresi)
         kok = hazirlik / x["kok_ad"]
         if not kok.is_dir():
             raise o.Hata("Yedek arşivi beklenen biçimde değil")
@@ -654,15 +762,27 @@ def u_yedekle(x: dict, b: Baglam) -> None:
     yaziliyor = arsiv.with_name("." + arsiv.name + ".yaziliyor")
     with tarfile.open(yaziliyor, "w:gz") as t:
         t.add(x["kaynak"], arcname=x["kok_ad"])
-    with tarfile.open(yaziliyor) as t:
-        if not any(True for _ in t):
-            raise o.Hata("Yedek arşivi boş çıktı")
+    # Silmeden önce yedeği gerçekten aç: geri getirilemeyen yedek yedek değildir
+    deneme = Path(tempfile.mkdtemp(prefix=".sy-deneme-", dir=str(arsiv.parent)))
+    try:
+        with tarfile.open(yaziliyor) as t:
+            t.extractall(deneme, filter=_yedek_filtresi)
+        if not (deneme / x["kok_ad"]).is_dir() or _tam_dokum(deneme / x["kok_ad"]) != _tam_dokum(Path(x["kaynak"])):
+            raise o.Hata("açılan yedek kaynakla aynı değil")
+    except Exception as e:
+        yaziliyor.unlink(missing_ok=True)
+        raise o.Hata(f"Yedek geri açılamıyor, bu yüzden hiçbir şey silinmedi: {e}") from None
+    finally:
+        shutil.rmtree(deneme, ignore_errors=True)
     os.replace(yaziliyor, arsiv)
     o.json_yaz(Path(x["meta_yolu"]), x["meta"])
 
 
 def u_sil(x: dict, b: Baglam) -> None:
     p = Path(x["yol"])
+    # Silmeden hemen önce son kontrol: beklenen klasörün doğrudan içindeki tek bir öğe
+    if ".." in p.parts or p.parent != Path(x["kok"]) or p.name.casefold() in ("", "skills", "synced"):
+        raise o.Hata(f"Beklenmeyen yol, silinmedi: {p}")
     if p.is_symlink():
         p.unlink()
     elif p.is_dir():
@@ -671,8 +791,9 @@ def u_sil(x: dict, b: Baglam) -> None:
 
 def u_npx_kaldir(x: dict, b: Baglam) -> None:
     try:
-        r = subprocess.run(x["komut"], cwd=x["cwd"], env=o.npx_ortami(), stdin=subprocess.DEVNULL,
-                           capture_output=True, text=True, timeout=240)
+        with o.npx_klasoru() as k:
+            r = subprocess.run(x["komut"], cwd=str(k), env=o.npx_ortami(), stdin=subprocess.DEVNULL,
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=240)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise o.Hata(f"npx skills remove çalıştırılamadı: {e}") from None
     if r.returncode != 0:
@@ -730,7 +851,7 @@ def dogrula(x: dict, b: Baglam) -> bool:
     if t == "ayar":
         return o.override_oku(Path(x["dosya"]), x["ad"]) == x["yeni"]
     if t == "exclude-ekle":
-        return o.exclude_var_mi(Path(x["kok"]), x["satir"])
+        return satir_etkili_mi(Path(x["kok"]), x["satir"], x.get("yol"))
     if t == "exclude-cikar":
         return not o.exclude_var_mi(Path(x["kok"]), x["satir"])
     if t == "yedekle":
@@ -781,7 +902,6 @@ PLANLAR = {"kur": plan_kur, "kaldir": plan_kaldir, "ayar": plan_ayar, "tasi": pl
 def main() -> int:
     ortak_ap = argparse.ArgumentParser(add_help=False)
     ortak_ap.add_argument("--proje", help="Proje klasörü (varsayılan: çalışma klasörü)")
-    ortak_ap.add_argument("--claude-dir", help="Test için ~/.claude yerine kullanılacak klasör")
     ortak_ap.add_argument("--kuru", action="store_true", help="Yalnızca planı yaz, hiçbir şeye dokunma")
     ap = argparse.ArgumentParser(description="skill-yonetici işlemleri")
     alt = ap.add_subparsers(dest="komut", required=True)
@@ -830,6 +950,8 @@ def main() -> int:
     a = ap.parse_args()
 
     try:
+        if getattr(a, "ad", None) is not None:
+            ad_dogrula(a.ad)
         b = Baglam(a)
         if a.komut == "onay-kontrol":
             o.cikti(onay_kontrol(b, a))
@@ -849,4 +971,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(o.json_ana(main))

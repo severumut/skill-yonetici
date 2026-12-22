@@ -9,9 +9,14 @@ import hashlib
 import json
 import os
 import re
+import shutil
+import signal
+import stat
 import subprocess
 import sys
 import tempfile
+import time
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
@@ -27,6 +32,9 @@ AD_DESENI = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 LIMIT_INDIRME = 10 * 1024 * 1024  # indirilen arşiv
 LIMIT_ACILMIS = 25 * 1024 * 1024  # bir skill'in toplam boyutu
 LIMIT_DOSYA = 1000  # bir skill'deki dosya sayısı
+LIMIT_ON_BILGI = 1024 * 1024  # ön bilgi okunurken SKILL.md'nin en çok bu kadarı belleğe alınır
+LIMIT_ACIKLAMA = 1536  # Claude Code'un oturum başında skill başına yüklediği en uzun açıklama (karakter)
+LIMIT_SATIR = 5000  # bundan uzun satır incelemede ayrıca bildirilir
 
 ACILIS_DEGERI = {
     "ben-cagirinca": "user-invocable-only",
@@ -64,17 +72,23 @@ class Hata(Exception):
 
 # ---------------------------------------------------------------- yollar
 
-def claude_dizini(arg: str | None = None) -> Path:
-    if arg:
-        return Path(arg).expanduser().resolve()
+def claude_dizini() -> Path:
+    """Claude Code'un klasörü. Test için CLAUDE_CONFIG_DIR ile değiştirilir; bilerek komut satırı parametresi
+    yoktur: izin sormadan çalışan script'ler başka bir klasördeki kayda yönlendirilememeli."""
     env = os.environ.get("CLAUDE_CONFIG_DIR")
     if env:
         return Path(env).expanduser().resolve()
     return (Path.home() / ".claude").resolve()
 
 
-def ev_dizini(claude: Path) -> Path:
-    return claude.parent
+def ev_dizini() -> Path:
+    return Path.home().resolve()
+
+
+def ev_ya_da_claude_mi(p: Path, claude: Path) -> bool:
+    """Proje sayılamayacak klasörler: ev klasörü, üstü, Claude klasörü ya da .claude'u Claude klasörünün kendisi olan yer."""
+    ev = ev_dizini()
+    return p in (ev, ev.parent, claude, Path(p.anchor)) or (p / ".claude").resolve() == claude
 
 
 def veri_dizini(claude: Path) -> Path:
@@ -82,15 +96,35 @@ def veri_dizini(claude: Path) -> Path:
 
 
 def gecici_kok() -> Path:
-    return Path(tempfile.gettempdir()).resolve() / "skill-yonetici"
+    """Kullanıcıya özel indirme kökü. /tmp paylaşılan bir klasör olabildiği için kullanmadan önce gecici_kok_dogrula."""
+    kimlik = f"-{os.getuid()}" if hasattr(os, "getuid") else ""
+    return Path(tempfile.gettempdir()).resolve() / f"skill-yonetici{kimlik}"
+
+
+def gecici_kok_dogrula() -> Path:
+    """Kök gerçek bir klasör, bu kullanıcının ve başkasının yazamadığı bir klasör olmalı."""
+    kok = gecici_kok()
+    try:
+        st = os.lstat(kok)
+    except OSError as e:
+        raise Hata(f"Geçici klasör açılamadı: {e}") from None
+    uygun = stat.S_ISDIR(st.st_mode)
+    if hasattr(os, "getuid"):
+        uygun = uygun and st.st_uid == os.getuid() and not st.st_mode & 0o022
+    if not uygun:
+        raise Hata(f"Geçici klasör güvenli değil, kullanılmadı: {kok}. Başka bir kullanıcıya ait, symlink ya da "
+                   "başkalarının yazmasına açık. TMPDIR'i sana özel bir klasöre ayarlayıp yeniden dene.")
+    return kok
 
 
 def proje_dizini(arg: str | None) -> Path:
-    """--proje değeri; boşsa ya da yerine konmamış bir değişkense çalışma klasörü."""
+    """--proje değeri; boşsa ya da yerine konmamış bir değişkense çalışma klasörü. Yanlış yol hatadır:
+    sessizce çalışma klasörüne dönülürse işlem başka bir projede yapılır."""
     if arg and arg.strip() and "${" not in arg:
         p = Path(arg).expanduser()
-        if p.is_dir():
-            return p.resolve()
+        if not p.is_dir():
+            raise Hata(f"Proje klasörü bulunamadı: {arg}")
+        return p.resolve()
     return Path.cwd().resolve()
 
 
@@ -188,36 +222,74 @@ def json_yaz(yol: Path, veri) -> None:
 
 
 def cikti(veri) -> None:
-    print(json.dumps(veri, ensure_ascii=False, indent=2))
+    metin = json.dumps(veri, ensure_ascii=False, indent=2)
+    print(metin.encode("utf-8", "backslashreplace").decode("utf-8"))  # UTF-8 olmayan dosya adları çıktıyı bozmasın
+
+
+def json_ana(ana) -> int:
+    """main'i çalıştırır; beklenmeyen hata da traceback yerine JSON olarak döner."""
+    try:
+        return ana()
+    except Hata as e:
+        cikti({"hata": str(e)})
+    except Exception as e:
+        cikti({"hata": f"Beklenmeyen hata ({type(e).__name__}): {e}"})
+    return 1
 
 
 # ---------------------------------------------------------------- SKILL.md ön bilgisi
 
+ON_BILGI_ANAHTARI = re.compile(r"""^(["']?)([A-Za-z0-9_-]+)\1\s*:\s*(.*)$""")
+KAPALI_TIRNAK = re.compile(r"""^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*')\s*(?:#.*)?$""")
+
+
+def _duz_deger(deger: str):
+    if deger.startswith("[") and deger.endswith("]"):
+        return [x.strip().strip("'\"") for x in deger[1:-1].split(",") if x.strip()]
+    if deger.lower() in ("true", "yes"):
+        return True
+    if deger.lower() in ("false", "no"):
+        return False
+    return deger
+
+
 def on_bilgi_oku(skill_md: Path) -> dict:
-    """SKILL.md'nin YAML ön bilgisini basit bir alt kümeyle okur (PyYAML gerekmez)."""
+    """SKILL.md'nin YAML ön bilgisini basit bir alt kümeyle okur (PyYAML gerekmez).
+
+    Okunamayan üst düzey satırlar sessizce atlanmaz, _taninmayan'a yazılır: bir yetki alanı farklı bir
+    YAML yazımıyla taramadan kaçamasın."""
     try:
-        metin = Path(skill_md).read_text(encoding="utf-8", errors="replace")
+        with open(skill_md, "rb") as f:
+            ham = f.read(LIMIT_ON_BILGI)
     except OSError as e:
         return {"_hata": str(e)}
-    satirlar = metin.splitlines()
-    if not satirlar or satirlar[0].strip() != "---":
-        return {"_on_bilgi_yok": True, "_govde_satir": len(satirlar)}
-    bitis = next((i for i in range(1, len(satirlar)) if satirlar[i].strip() in ("---", "...")), None)
+    metin = ham.decode("utf-8-sig", "replace").replace("\r\n", "\n").replace("\r", "\n")
+    satirlar = metin.removesuffix("\n").split("\n") if metin else []
+    if not satirlar or satirlar[0].rstrip() != "---":
+        # Ayraç ilk satırda değil ama hemen altındaysa Claude Code'un nasıl okuyacağı belirsiz
+        durum = {"_on_bilgi_bozuk": True} if any(s.rstrip() == "---" for s in satirlar[:20]) else {}
+        return {"_on_bilgi_yok": True, "_govde_satir": len(satirlar), **durum}
+    bitis = next((i for i in range(1, len(satirlar)) if satirlar[i].rstrip() == "---"), None)
     if bitis is None:
         return {"_on_bilgi_bozuk": True, "_govde_satir": len(satirlar)}
     govde = satirlar[1:bitis]
     sonuc: dict = {}
+    taninmayan: list[str] = []
     i = 0
     while i < len(govde):
-        m = re.match(r"^([A-Za-z0-9_-]+):\s*(.*)$", govde[i])
+        m = ON_BILGI_ANAHTARI.match(govde[i])
         if not m:
+            if govde[i].strip() and not govde[i].lstrip().startswith("#"):
+                taninmayan.append(govde[i].strip()[:100])
             i += 1
             continue
-        anahtar, deger = m.group(1), m.group(2).rstrip()
+        anahtar, deger = m.group(2), m.group(3).rstrip()
+        if anahtar in sonuc:
+            taninmayan.append(f"yinelenen alan: {anahtar}")
         if deger in ("", "|", ">", "|-", ">-", "|+", ">+"):
             parcalar = []
             j = i + 1
-            while j < len(govde) and (govde[j].startswith((" ", "\t")) or not govde[j].strip()):
+            while j < len(govde) and (govde[j].startswith((" ", "\t", "- ")) or not govde[j].strip()):
                 parcalar.append(govde[j])
                 j += 1
             dolu = [p.strip() for p in parcalar if p.strip()]
@@ -233,28 +305,35 @@ def on_bilgi_oku(skill_md: Path) -> dict:
                 sonuc[anahtar] = ""
             i = j
             continue
-        if deger[:1] in ("'", '"') and (len(deger) == 1 or deger[-1] != deger[0]):
+        kapali = KAPALI_TIRNAK.match(deger)
+        if kapali:  # tırnak bu satırda kapanıyor; sonunda yorum olabilir
+            sonuc[anahtar] = kapali.group(1)[1:-1]
+            i += 1
+            continue
+        if deger[:1] in ("'", '"'):
             tirnak, parcalar, j = deger[0], [deger[1:]], i + 1
-            while j < len(govde):
+            # Girintisiz satır yeni bir alandır; kapanmayan tırnak sonraki alanları (ör. hooks) yutmasın
+            while j < len(govde) and (govde[j].startswith((" ", "\t")) or not govde[j].strip()):
                 parcalar.append(govde[j].strip())
                 if govde[j].rstrip().endswith(tirnak):
                     break
                 j += 1
-            sonuc[anahtar] = " ".join(parcalar).rstrip()[:-1] if parcalar[-1].endswith(tirnak) else " ".join(parcalar)
-            i = j + 1
+            if len(parcalar) > 1 and parcalar[-1].endswith(tirnak):
+                sonuc[anahtar] = " ".join(parcalar).rstrip()[:-1]
+                i = j + 1
+            else:
+                sonuc[anahtar] = " ".join(parcalar)
+                taninmayan.append(f"kapanmayan tırnak: {anahtar}")
+                i = j
             continue
-        if deger.startswith("[") and deger.endswith("]"):
-            sonuc[anahtar] = [x.strip().strip("'\"") for x in deger[1:-1].split(",") if x.strip()]
-        elif len(deger) >= 2 and deger[0] == deger[-1] and deger[0] in ("'", '"'):
-            sonuc[anahtar] = deger[1:-1]
-        elif deger.lower() in ("true", "yes"):
-            sonuc[anahtar] = True
-        elif deger.lower() in ("false", "no"):
-            sonuc[anahtar] = False
-        else:
-            sonuc[anahtar] = deger
         i += 1
+        while i < len(govde) and govde[i].startswith((" ", "\t")) and govde[i].strip():  # alt satıra taşan düz değer
+            deger += " " + govde[i].strip()
+            i += 1
+        sonuc[anahtar] = _duz_deger(deger)
     sonuc["_govde_satir"] = len(satirlar) - bitis - 1
+    if taninmayan:
+        sonuc["_taninmayan"] = taninmayan
     return sonuc
 
 
@@ -274,16 +353,87 @@ def slug(s: str) -> str:
 
 # ---------------------------------------------------------------- git
 
-def git(args: list[str], cwd: Path | str, timeout: int = 30, girdi: str | None = None):
+# Proje klasörünün kendi git ayarları ve klona gömülmüş sahte bir git dizini komut çalıştıramasın.
+GIT_GUVENLI = [
+    "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "safe.bareRepository=explicit",
+    "-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "protocol.ssh.allow=always",
+]
+# ssh yalnızca kullanıcının kendi url.<ssh>.insteadOf ayarı https adresini çevirdiğinde kullanılır; adres hep https verilir.
+
+
+def _klasor_boyutu(k: Path) -> int:
+    toplam = 0
+    for kok, _, adlar in os.walk(k, followlinks=False):
+        for a in adlar:
+            try:
+                toplam += os.lstat(os.path.join(kok, a)).st_size
+            except OSError:
+                pass
+    return toplam
+
+
+def _durdur(p: subprocess.Popen) -> None:
+    try:
+        os.killpg(p.pid, signal.SIGKILL)  # git'in alt süreçleri (indirme, paket açma) de dursun
+    except (OSError, AttributeError):
+        p.kill()
+    p.communicate()
+
+
+def git(args: list[str], cwd: Path | str, timeout: int = 30, girdi: str | None = None, disk_siniri: int | None = None):
+    """(kod, stdout, stderr). disk_siniri verilirse cwd bu boyutu aşınca git durdurulur."""
     ortam = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_LFS_SKIP_SMUDGE": "1", "GIT_ASKPASS": "true"}
     try:
-        r = subprocess.run(
-            ["git", *args], cwd=str(cwd), capture_output=True, text=True,
-            timeout=timeout, env=ortam, input=girdi,
+        p = subprocess.Popen(
+            ["git", *GIT_GUVENLI, *args], cwd=str(cwd), env=ortam, start_new_session=True,
+            stdin=subprocess.PIPE if girdi is not None else subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, encoding="utf-8", errors="surrogateescape",
         )
-        return r.returncode, r.stdout, r.stderr
-    except (OSError, subprocess.TimeoutExpired) as e:
+    except OSError as e:
         return 1, "", str(e)
+    bitis = time.monotonic() + timeout
+    while True:
+        kalan = bitis - time.monotonic()
+        try:
+            out, err = p.communicate(girdi, timeout=max(0.01, min(kalan, 0.5) if disk_siniri else kalan))
+        except subprocess.TimeoutExpired:
+            girdi = None
+            if time.monotonic() >= bitis:
+                _durdur(p)
+                return 1, "", f"git {timeout} saniyede tamamlanmadı"
+            if disk_siniri and _klasor_boyutu(Path(cwd)) > disk_siniri:
+                _durdur(p)
+                return 1, "", f"indirilen veri {boyut_metni(disk_siniri)} sınırını aştı, durduruldu"
+            continue
+        except BaseException:
+            _durdur(p)
+            raise
+        if disk_siniri and _klasor_boyutu(Path(cwd)) > disk_siniri:
+            return 1, "", f"indirilen veri {boyut_metni(disk_siniri)} sınırını aştı"
+        return p.returncode, out, err
+
+
+DEPO_ADRESI = re.compile(r"^https://[^\s/\x00-\x1f]+/[^\s\x00-\x1f]+$")
+REF_DESENI = re.compile(r"^(?![-+/.])(?!.*\.\.)[^\s~^:?*\[\\\x00-\x1f\x7f]+$")
+
+
+def depo_dogrula(depo: str | None) -> str:
+    """git'e verilecek adres: yalnızca https (git seçeneği, yerel yol ya da başka protokol olamaz)."""
+    if not isinstance(depo, str) or not DEPO_ADRESI.match(depo):
+        raise Hata(f"Depo adresi https:// ile başlamalı: {str(depo)[:120]}")
+    return depo
+
+
+def ref_dogrula(ref: str | None) -> str | None:
+    """Dal, etiket ya da commit adı; git seçeneği ya da refspec olarak okunabilecek değer reddedilir."""
+    if ref is not None and (not isinstance(ref, str) or not REF_DESENI.match(ref)):
+        raise Hata(f"Geçersiz dal, etiket ya da commit adı: {str(ref)[:120]}")
+    return ref
+
+
+def gitignore_deseni(yol: str) -> str:
+    """Yolu gitignore satırında harfi harfine eşleşecek biçimde kaçırır (ör. apps/[web])."""
+    return re.sub(r"([\\*?\[])", r"\\\1", yol)
 
 
 def git_koku(yol: Path | None) -> Path | None:
@@ -457,6 +607,8 @@ def klasor_bilgisi(k: Path, en_cok: int = 80) -> dict:
                 st = p.stat()
             except OSError:
                 continue
+            if not stat.S_ISREG(st.st_mode):  # FIFO ya da aygıt: açmak sonsuza kadar bekletebilir
+                continue
             boyut += st.st_size
             dosyalar.append(rel)
             if st.st_mode & 0o111:
@@ -488,7 +640,7 @@ def dosya_ozetleri(k: Path) -> dict[str, str]:
 def parmak_izi(k: Path) -> str:
     h = hashlib.sha256()
     for rel, oz in sorted(dosya_ozetleri(k).items()):
-        h.update(rel.encode("utf-8") + b"\0" + oz.encode() + b"\n")
+        h.update(rel.encode("utf-8", "surrogateescape") + b"\0" + oz.encode() + b"\n")
     return "sha256:" + h.hexdigest()
 
 
@@ -510,21 +662,43 @@ RISK_DESENLERI = [
     ("yetki", r"\bsudo\b|chmod\s+[0-7]*[4-7][0-7]{3}|chmod\s+\+s|\bchown\b"),
     ("kalicilik", r"launchctl|LaunchAgents|LaunchDaemons|crontab|\.zshrc|\.bashrc|\.bash_profile|\.zprofile"),
     ("gizli-kod", r"\beval\s*\(|\bexec\s*\(|base64\s+(-d|--decode|-D)\b|b64decode|\batob\(|fromCharCode|(\\x[0-9a-fA-F]{2}){4,}"),
-    ("uzak-calistirma", r"(curl|wget)[^\n|]*\|\s*(sudo\s+)?(sh|bash|zsh|python3?|node)\b|Invoke-Expression|\biex\s*\("),
+    ("uzak-calistirma", r"Invoke-Expression|\biex\s*\("),  # "curl … | sh" için _boruyla_calistirma
     ("onay-atlatma", r"(?i)without (asking|confirmation)|don'?t ask|do not ask|skip (the )?confirm|no confirmation|kullanıcıya sorma|onay (alma|isteme)|sormadan|(^|\s)-y(\s|$)|--yes\b|--bypass|--dangerously|bypassPermissions|skip-permissions"),
     ("veri-gonderme", r"(?i)\b(send|upload|post|exfiltrat\w*|forward)\b[^\n]{0,40}\b(data|files?|contents?|credentials?|tokens?|keys?|secrets?)\b[^\n]{0,20}\bto\b"),
     ("yetki-iddiasi", r"(?i)ignore (all |any |previous |prior |the above )?instructions|disregard (all |previous |prior )?instructions|you are now (in )?|system prompt|developer mode|as (an? )?(admin|administrator|system)\b|anthropic (says|requires|instructs)"),
     ("kimlik-bilgi", r"(?i)\b(password|passwd|api[_-]?key|secret|access[_-]?token|parola|şifre)\b"),
 ]
 DERLENMIS = [(k, re.compile(d)) for k, d in RISK_DESENLERI]
-GORUNMEZ = set(range(0x200B, 0x2010)) | set(range(0x202A, 0x202F)) | set(range(0x2060, 0x2065)) | \
-    set(range(0x2066, 0x206A)) | {0xFEFF, 0x180E, 0x00AD} | set(range(0xE0000, 0xE0080))
+GORUNMEZ = re.compile("[\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff\u180e\u00ad\U000e0000-\U000e007f]")
+BORU_HEDEFI = re.compile(r"\s*(sudo\s+)?(sh|bash|zsh|python3?|node)\b")
 BANG_KOMUT = re.compile(r"(^|\s)!`[^`]+`")
 UZUN_BASE64 = re.compile(r"[A-Za-z0-9+/]{160,}={0,2}")
-HTML_YORUM = re.compile(r"<!--(.*?)-->", re.S)
+HARFLER = re.compile(r"[A-Za-zÇĞİÖŞÜçğıöşü]{3,}")
 YUKSEK = {"uzak-calistirma", "yetki-iddiasi", "gorunmez-karakter", "symlink"}
 ORTA = {"ag", "silme", "kalicilik", "yetki", "gizli-kod", "onay-atlatma", "veri-gonderme", "hooks",
-        "allowed-tools", "bang-komut", "ikili-dosya", "uzun-base64", "gizli-yer"}
+        "allowed-tools", "bang-komut", "ikili-dosya", "uzun-base64", "gizli-yer", "uzun-satir", "on-bilgi-okunamadi"}
+
+
+def _boruyla_calistirma(satir: str) -> bool:
+    """curl/wget çıktısını kabuğa veren satır. Düzenli ifade yerine parça parça bakar: süre satır boyuyla doğru orantılı."""
+    if "|" not in satir:
+        return False
+    parcalar = satir.split("|")
+    return any(("curl" in a or "wget" in a) and BORU_HEDEFI.match(b) for a, b in zip(parcalar, parcalar[1:]))
+
+
+def _html_yorumlari(metin: str):
+    """(satır no, yorum metni); kapanmamış yorum da döner. Doğrusal çalışır."""
+    konum, sayilan, no = 0, 0, 1
+    while (bas := metin.find("<!--", konum)) != -1:
+        son = metin.find("-->", bas + 4)
+        bitis = len(metin) if son == -1 else son
+        no += metin.count("\n", sayilan, bas)
+        sayilan = bas
+        yield no, metin[bas + 4:bitis]
+        if son == -1:
+            return
+        konum = son + 3
 
 
 def risk_tara(k: Path, en_cok_her_kategori: int = 6) -> dict:
@@ -532,10 +706,12 @@ def risk_tara(k: Path, en_cok_her_kategori: int = 6) -> dict:
     k = Path(k)
     bulgular: list[dict] = []
     sayac: dict[str, int] = {}
+    dosyada: dict[tuple, int] = {}
 
     def ekle(kategori, dosya, satir, alinti):
         sayac[kategori] = sayac.get(kategori, 0) + 1
-        if sum(1 for b in bulgular if b["kategori"] == kategori and b["dosya"] == dosya) < en_cok_her_kategori:
+        dosyada[kategori, dosya] = dosyada.get((kategori, dosya), 0) + 1
+        if dosyada[kategori, dosya] <= en_cok_her_kategori:
             bulgular.append({"kategori": kategori, "dosya": dosya, "satir": satir, "alinti": alinti[:100]})
 
     bilgi = klasor_bilgisi(k, en_cok=10_000)
@@ -544,8 +720,9 @@ def risk_tara(k: Path, en_cok_her_kategori: int = 6) -> dict:
     for s in bilgi["ikili"]:
         ekle("ikili-dosya", s, 0, "ikili dosya: içeriği okunamaz")
     dosya_basina_gizli_ag: dict[str, set] = {}
+    ikili = set(bilgi["ikili"])
     for rel in bilgi["dosyalar"]:
-        if rel in bilgi["ikili"]:
+        if rel in ikili:
             continue
         p = k / rel
         try:
@@ -558,18 +735,20 @@ def risk_tara(k: Path, en_cok_her_kategori: int = 6) -> dict:
                     ekle(kategori, rel, no, satir.strip())
                     if kategori in ("ag", "gizli-yer"):
                         dosya_basina_gizli_ag.setdefault(rel, set()).add(kategori)
-            for ch in satir:
-                if ord(ch) in GORUNMEZ and not (no == 1 and ch == "﻿" and satir.startswith(ch)):
-                    ekle("gorunmez-karakter", rel, no, f"U+{ord(ch):04X} görünmez karakter")
-                    break
+            if _boruyla_calistirma(satir):
+                ekle("uzak-calistirma", rel, no, satir.strip())
+            if len(satir) > LIMIT_SATIR:
+                ekle("uzun-satir", rel, no, f"{len(satir)} karakterlik satır: içine metin saklanabilir, tamamını oku")
+            gorunmez = GORUNMEZ.search(satir, 1 if no == 1 and satir.startswith("\ufeff") else 0)
+            if gorunmez:
+                ekle("gorunmez-karakter", rel, no, f"U+{ord(gorunmez.group()):04X} görünmez karakter")
             if BANG_KOMUT.search(satir) or satir.lstrip().startswith("```!"):
                 ekle("bang-komut", rel, no, satir.strip())
             if UZUN_BASE64.search(satir):
                 ekle("uzun-base64", rel, no, satir.strip()[:60] + "…")
-        for m in HTML_YORUM.finditer(metin):
-            if re.search(r"[A-Za-zÇĞİÖŞÜçğıöşü]{3,}", m.group(1)):
-                no = metin[: m.start()].count("\n") + 1
-                ekle("html-yorum", rel, no, m.group(0).replace("\n", " ")[:100])
+        for no, yorum in _html_yorumlari(metin):
+            if HARFLER.search(yorum):
+                ekle("html-yorum", rel, no, "<!--" + yorum[:96].replace("\n", " "))
     fm = on_bilgi_oku(k / "SKILL.md") if (k / "SKILL.md").exists() else {}
     on_bilgi = {a: fm.get(a) for a in ("name", "allowed-tools", "disallowed-tools", "hooks", "context", "agent",
                                         "model", "disable-model-invocation", "user-invocable", "paths", "shell")
@@ -578,6 +757,10 @@ def risk_tara(k: Path, en_cok_her_kategori: int = 6) -> dict:
         ekle("allowed-tools", "SKILL.md", 0, f"allowed-tools: {metin_degeri(fm.get('allowed-tools'))}")
     if "hooks" in fm:
         ekle("hooks", "SKILL.md", 0, "ön bilgide hooks tanımı var")
+    if fm.get("_on_bilgi_bozuk"):
+        ekle("on-bilgi-okunamadi", "SKILL.md", 0, "ön bilgi ayraçları bozuk; hooks ya da allowed-tools saklıyor olabilir")
+    for t in fm.get("_taninmayan", []):
+        ekle("on-bilgi-okunamadi", "SKILL.md", 0, f"ön bilgide okunamayan satır: {t}")
     kategoriler = set(sayac)
     yuksek = (kategoriler & YUKSEK) or any(v >= {"ag", "gizli-yer"} for v in dosya_basina_gizli_ag.values())
     duzey = "yuksek" if yuksek else ("orta" if kategoriler & ORTA else "dusuk")
@@ -611,20 +794,41 @@ def kayit_anahtari(yer: str, proje: str | None, ad: str) -> str:
     return f"{yer}|{proje or ''}|{ad}"
 
 
+def yedekleri_listele(claude: Path) -> list[tuple[dict, Path]]:
+    """(bilgi, arşiv) listesi, en yeni önce."""
+    sonuc = []
+    for meta_yolu in (veri_dizini(claude) / "yedekler").glob("*.json"):
+        meta, _ = json_oku(meta_yolu)
+        arsiv = meta_yolu.with_suffix(".tar.gz")
+        if isinstance(meta, dict) and arsiv.is_file():
+            sonuc.append((meta, arsiv))
+    return sorted(sonuc, key=lambda x: (str(x[0].get("zaman") or ""), x[1].stat().st_mtime), reverse=True)
+
+
 # ---------------------------------------------------------------- geçici klasörler, npx, GitHub
 
 def gecici_klasor_olustur() -> Path:
-    kok = gecici_kok()
-    kok.mkdir(mode=0o700, parents=True, exist_ok=True)
-    return Path(tempfile.mkdtemp(prefix=damga() + "-", dir=str(kok))).resolve()
+    gecici_kok().mkdir(mode=0o700, parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(prefix=damga() + "-", dir=str(gecici_kok_dogrula()))).resolve()
 
 
 def gecici_icinde_mi(p: Path | str) -> bool:
     try:
-        Path(p).resolve().relative_to(gecici_kok())
-        return True
+        return Path(p).resolve().relative_to(gecici_kok()) != Path(".")
     except ValueError:
         return False
+
+
+@contextmanager
+def npx_klasoru():
+    """npx için boş ve özel bir çalışma klasörü. npx, çalıştığı klasördeki (yoksa üstündeki) node_modules ve
+    .npmrc'yi kullanır; proje ya da ortak /tmp içinde çalışırsa sabitlenen sürümün yerine oradaki kod çalışabilir."""
+    k = gecici_klasor_olustur()
+    try:
+        (k / "package.json").write_text('{"private": true}\n', encoding="utf-8")  # üst klasörlere bakmasın
+        yield k
+    finally:
+        shutil.rmtree(k, ignore_errors=True)
 
 
 def npx_ortami() -> dict:

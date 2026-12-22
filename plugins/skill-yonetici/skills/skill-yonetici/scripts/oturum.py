@@ -17,7 +17,7 @@ import json
 import os
 import re
 import sys
-import time
+from datetime import datetime, timedelta
 from pathlib import Path
 
 sys.dont_write_bytecode = True  # skill klasörüne __pycache__ yazılmasın
@@ -54,8 +54,10 @@ def dosyalar_topla(ana: list[Path]) -> list[tuple[Path, bool]]:
     return sonuc
 
 
-def say(dosyalar: list[tuple[Path, bool]]) -> tuple[dict, int]:
-    """(ad -> {claude, kullanici, alt_ajan, ilk, son}, okunamayan satır sayısı)"""
+def say(dosyalar: list[tuple[Path, bool]], sinir: datetime | None = None) -> tuple[dict, int]:
+    """(ad -> {claude, kullanici, alt_ajan, ilk, son}, okunamayan satır sayısı)
+
+    sinir verilirse yalnızca o andan sonraki satırlar sayılır: eski bir oturum yeni devam ettirilmiş olabilir."""
     skills: dict[str, dict] = {}
     bozuk = 0
 
@@ -81,6 +83,10 @@ def say(dosyalar: list[tuple[Path, bool]]) -> tuple[dict, int]:
                 continue
             icerik = (d.get("message") or {}).get("content")
             zaman = d.get("timestamp")
+            if sinir:
+                an = o.zaman_coz(zaman)
+                if an is None or an < sinir:
+                    continue
             if d.get("type") == "assistant" and isinstance(icerik, list):
                 for c in icerik:
                     if isinstance(c, dict) and c.get("type") == "tool_use" and c.get("name") == "Skill":
@@ -131,6 +137,7 @@ def dizin_kur(t: dict) -> dict[str, dict]:
 def rapor(claude: Path, proje: Path, oturum: str | None, dosya: str | None, gun: int | None,
           proje_acik: bool = True) -> dict:
     uyarilar = []
+    sinir = datetime.now().astimezone() - timedelta(days=gun) if gun and not dosya else None
     if dosya:
         ana, kapsam = [Path(dosya).expanduser()], "dosya"
         if not proje_acik:
@@ -139,14 +146,13 @@ def rapor(claude: Path, proje: Path, oturum: str | None, dosya: str | None, gun:
         f, klasor, uyari = kayit_bul(claude, oturum, proje)
         if uyari:
             uyarilar.append(uyari)
-        if gun:
-            sinir = time.time() - gun * 86400
-            ana = sorted(p for p in klasor.glob("*.jsonl") if p.stat().st_mtime >= sinir)
+        if sinir:  # dosya tarihi yalnızca ön eleme; asıl süzme satırların kendi zamanıyla
+            ana = sorted(p for p in klasor.glob("*.jsonl") if p.stat().st_mtime >= sinir.timestamp())
             kapsam = f"son {gun} gün"
         else:
             ana, kapsam = [f], "oturum"
     dosyalar = dosyalar_topla(ana)
-    sayim, bozuk = say(dosyalar)
+    sayim, bozuk = say(dosyalar, sinir)
     if bozuk:
         uyarilar.append(f"{bozuk} kayıt satırı okunamadı (sayılmadı)")
     t = envanter.tara(claude, proje)
@@ -172,7 +178,7 @@ def rapor(claude: Path, proje: Path, oturum: str | None, dosya: str | None, gun:
         "kapsam": kapsam, "oturum": oturum if not dosya else None, "oturum_sayisi": len(ana),
         "dosya_sayisi": len(dosyalar), "alt_ajan_dosyasi": sum(1 for _, alt in dosyalar if alt),
         "kullanilanlar": kullanilan, "bekleyenler": bekleyen,
-        "bekleyen_aciklama_toplami": sum(b["aciklama_uzunlugu"] for b in bekleyen if b["acilis"] == "claude-gerektiginde"),
+        "bekleyen_aciklama_toplami": sum(min(b["aciklama_uzunlugu"], o.LIMIT_ACIKLAMA) for b in bekleyen if b["acilis"] == "claude-gerektiginde"),
         "komutlar": komutlar, "uyarilar": uyarilar,
     }
 
@@ -214,13 +220,12 @@ def main() -> int:
     ap.add_argument("--dosya", help="Belirli bir kayıt dosyası")
     ap.add_argument("--gun", type=int, help="Bu projenin son N gündeki bütün oturumları")
     ap.add_argument("--proje", help="Proje klasörü (varsayılan: çalışma klasörü)")
-    ap.add_argument("--claude-dir", help="Test için ~/.claude yerine kullanılacak klasör")
     ap.add_argument("--tablo", action="store_true")
     ap.add_argument("--ozet", action="store_true")
     a = ap.parse_args()
     oturum = a.oturum if a.oturum and "${" not in a.oturum else None
     try:
-        r = rapor(o.claude_dizini(a.claude_dir), o.proje_dizini(a.proje), oturum, a.dosya, a.gun,
+        r = rapor(o.claude_dizini(), o.proje_dizini(a.proje), oturum, a.dosya, a.gun,
                   proje_acik=bool(a.proje and "${" not in a.proje))
     except o.Hata as e:
         o.cikti({"hata": str(e)})
@@ -235,4 +240,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(o.json_ana(main))

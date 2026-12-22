@@ -203,12 +203,12 @@ flowchart TD
 - **Önce sorar.** Her değişiklikten önce ne olacağını adım adım gösterir. Onay yalnızca o işlem içindir.
 - **Kurmadan önce okur.** Riski Düşük, Orta ya da Yüksek olarak, kanıtıyla söyler. Yüksek riskli bir skill'i kurmayı önermez.
 - **İncelediğini kurar.** Okuduğu dosyalarla kurduğu dosyaların aynı olduğunu parmak iziyle (SHA-256) denetler.
-- **Yedek alır.** Bir skill'i kaldırmadan, taşımadan ya da güncellemeden önce yedekler.
+- **Yedek alır.** Bir skill'i kaldırmadan, taşımadan ya da güncellemeden önce yedekler; yedeğin geri açıldığını görmeden eskisini silmez.
 - **İncelediği skill'in sözünü dinlemez.** "Kullanıcıya sorma" gibi bir talimat görürse uygulamaz, yerini sana gösterir.
 
 İnceleme riski azaltır ama garanti vermez: incelemeyi Claude yapar ve bir şeyi gözden kaçırabilir. Emin olmadığın bir skill'i kurma.
 
-**Sormadan yaptıkları:** Durumu okuyan iki script'i ve kendi rehber dosyalarını okuması izin sorusu çıkarmaz. Bu script'ler kurulu skill'leri ve oturum kayıtlarını okur; en çok günde bir kez de kurulu skill'lerin kaynağında yeni sürüm var mı diye bakar. İndirme, kurma ve silme bu kapsamda değildir.
+**Sormadan yaptıkları:** Durumu okuyan iki script'i ve kendi rehber dosyalarını okuması izin sorusu çıkarmaz. Bu script'ler kurulu skill'leri ve oturum kayıtlarını okur; her skill'in kaynağında yeni sürüm var mı diye de günde bir kez bakar (yeni kurulan ya da güncellenen skill'e hemen, sen "güncellemelere bak" deyince hepsine). İndirme, kurma ve silme bu kapsamda değildir.
 
 **Bilgisayarında nereye yazar?**
 
@@ -218,9 +218,9 @@ flowchart TD
 | Açılış ayarı | `~/.claude/settings.json` ya da projenin `.claude/settings.local.json` dosyasındaki `skillOverrides` |
 | Projede git'e girmemesi gereken dosyalar | Projenin `.git/info/exclude` dosyası |
 | Kendi kaydı, önbellek ve yedekler | `~/.claude/skill-yonetici/` |
-| Geçici indirmeler | Sistemin geçici klasöründe `skill-yonetici/`; iş bitince silinir |
+| Geçici indirmeler | Sistemin geçici klasöründe, yalnızca sana açık `skill-yonetici-<kullanıcı no>/`; iş bitince silinir |
 
-**Dışarıya ne gider?** Arama sorguların skills.sh'ye (telemetri kapalı) ve web aramasına, depo bilgisi istekleri kimliksiz olarak GitHub'a gider. İndirmeler, onayladığın kaynaktan yapılır. Script'ler dosya içeriğini ya da konuşmanı bir yere göndermez. Oturum raporu yerel kayıtlardan yalnızca skill adlarını, sayıları ve zamanları çıkarır.
+**Dışarıya ne gider?** Arama sorguların skills.sh'ye (telemetri kapalı) ve web aramasına, depo bilgisi istekleri kimliksiz olarak GitHub'a gider. Özel bir depoda git, kendi kayıtlı kimliğini kullanabilir. İndirmeler, onayladığın kaynaktan ve yalnızca https ile yapılır. Script'ler dosya içeriğini ya da konuşmanı bir yere göndermez. Oturum raporu yerel kayıtlardan yalnızca skill adlarını, sayıları ve zamanları çıkarır.
 
 ## Güncelleme ve kaldırma
 
@@ -248,6 +248,9 @@ Kurduğu skill'ler, kayıtlar ve yedekler yerinde kalır.
 | "Python 3.12 ya da üstü gerekli" | `brew install python` ile kur, `python3 --version` ile kontrol et |
 | "npx bulunamadı" | Node.js kur ya da "find-skills olmadan araştır" seçeneğini kullan |
 | Kurduğun skill görünmüyor | `/reload-skills` yaz; "Kapalı" kurulduysa menüden aç |
+| "SSH adresleri kabul edilmez" | Aynı deponun `https://` adresini ver |
+| "Geçici klasör güvenli değil" | Aynı adda başkasına ait ya da başkalarının yazabildiği bir klasör var; `TMPDIR`'i sana özel bir klasöre ayarla |
+| "Yedek geri açılamıyor" | Hiçbir şey silinmedi; skill'in içinde yedeklenemeyen bir dosya olabilir, nedeni mesajda yazar |
 | "GitHub API saatlik sınırı doldu" | Kimliksiz sınır saatte 60 istektir; bir süre sonra yeniden dene |
 | Plugin kurulurken GitHub'a erişilemiyor | Terminalde `git ls-remote https://github.com/severumut/skill-yonetici` çalışıyor mu bak |
 

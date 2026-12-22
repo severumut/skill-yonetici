@@ -7,7 +7,7 @@
 1. **İhtiyacı netleştir.** Ne istendiğini bir cümleyle doğrula; belirsizse en çok iki soru sor (dil ya da araç, ne üretecek). Sorguyu İngilizce, genel teknik terimlerle kur (ör. "swift code review"). Şirket içi proje, müşteri ya da kişi adı yazma.
 2. **find-skills'in durumu:** `python3 -I "$S/islem.py" onay-kontrol --ad find-skills`
    - `onayli`: `~/.claude/skills/find-skills/SKILL.md`'yi Read ile oku; 3. adımdaki gibi uygula.
-   - `degismis`: farkı (`fark.diffler`) Türkçe özetle, `fark.yeni_risk_kategorileri`'ni söyle, "Yeni talimatları uygulayayım mı?" diye sor. Evet → onay protokolüyle `islem.py onayla --ad find-skills`. Hayır → onaylı kopyayı kullan: `~/.claude/skill-yonetici/onayli/find-skills/SKILL.md`.
+   - `degismis`: farkı (`fark.diffler`) Türkçe özetle; `fark.kesildi` true ise `fark.kesilen_dosyalar` ve `fark.gosterilmeyen_dosyalar`'daki her dosyayı kurulu klasörden Read ile tam oku. `fark.yeni_risk_kategorileri`'ni söyle, "Yeni talimatları uygulayayım mı?" diye sor. Evet → onay protokolüyle `islem.py onayla --ad find-skills`. Hayır → onaylı kopyayı kullan: `~/.claude/skill-yonetici/onayli/find-skills/SKILL.md`.
    - `onay-yok` ya da `kurulu-degil`: find-skills'i kurmayı öner (aşağıdaki "find-skills kurulumu"). İstemezse 4. adıma geç; sonuç tablosunda find-skills'in kullanılmadığını yaz.
 3. **find-skills'in adımlarını uygula, kurulum adımı hariç.** Dosyadaki adımları sırayla izle. Bugünkü sürümde bunlar:
    - İhtiyacı netleştirme (1. adımda yaptın).
@@ -30,7 +30,7 @@
 
 ## Yol B: Elimdeki linkten kur
 
-Kabul edilenler: GitHub deposu ya da `/tree/`, `/blob/`, raw linki; `sahip/depo` ya da `sahip/depo@skill`; skills.sh sayfası; GitLab linki; zip/tar adresi; SKILL.md adresi; yerel klasör ya da arşiv. Yalnızca https.
+Kabul edilenler: GitHub deposu ya da `/tree/`, `/blob/`, raw linki; `sahip/depo` ya da `sahip/depo@skill`; skills.sh sayfası; GitLab linki; zip/tar adresi; SKILL.md adresi; yerel klasör ya da arşiv. Yalnızca https: `git@…` ve `ssh://` adresleri reddedilir, aynı deponun https adresini iste. Arşiv adresi `.zip`, `.tar.gz`, `.tgz` ya da `.tar` ile bitmeli.
 
 1. GitHub ise `python3 -I "$S/getir.py" <kaynak> --bilgi`: yıldız, son push, lisans, arşivlenmiş mi, fork mu.
 2. `python3 -I "$S/getir.py" <kaynak> --liste`. Kaynak zip/tar adresiyse önce sor: listelemek için arşivin tamamı geçici olarak iner. Birden çok skill varsa adları ve tek satırlık açıklamalarıyla sor (soru kartında en çok 4 seçenek; fazlaysa numaralı liste). Gizli klasörde duranları (`gizli_klasorde`) ve aynı adla tekrarlananları belirt.

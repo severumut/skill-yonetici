@@ -3,7 +3,9 @@
 
 Salt okunurdur. Yalnızca --guncelleme verilirse ağa çıkar (git ls-remote; yalnızca son
 commit numarasını sorar, dosya indirmez) ve sonucu kendi önbelleğine yazar
-(~/.claude/skill-yonetici/onbellek.json). Önbellek 24 saatten tazeyse ağa çıkmaz.
+(~/.claude/skill-yonetici/onbellek.json). Her skill'in kaynağına 24 saatte bir bakar; yeni kurulan ya da
+güncellenen skill'e hemen bakar. İzin sormadan çalıştığı için başka bir klasörü Claude klasörü yerine
+koyan parametresi yoktur (test için CLAUDE_CONFIG_DIR).
 
 Kullanım:
   envanter.py [--proje YOL] [--tablo] [--guncelleme [--zorla]]
@@ -12,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -73,14 +76,21 @@ def _skill(dizin: Path, yer: str, kaynak: str, ctx: dict, on_ek: str = "") -> di
     }
 
 
-def _kova(claude: Path) -> str | None:
-    """Masaüstü uygulamasının bu hesap için kullandığı '<hesap>_<kuruluş>' klasör adı."""
-    import re
+KOVA_DESENI = re.compile(r"[0-9a-f-]{36}_[0-9a-f-]{36}")
+
+
+def _kova(claude: Path) -> tuple[str | None, int]:
+    """(masaüstü uygulamasının eşitlediği '<hesap>_<kuruluş>' klasörünün adı, böyle kaç klasör var).
+
+    Birden çok hesap kullanılmışsa hangisinin açık olduğu bilinmiyor; en son değişen klasör seçilir."""
+    klasorler: dict[str, float] = {}
     for d in (claude / "skills" / "synced", claude / "plugins" / "synced"):
-        for k in sorted(d.iterdir()) if d.is_dir() else []:
-            if k.is_dir() and re.fullmatch(r"[0-9a-f-]{36}_[0-9a-f-]{36}", k.name):
-                return k.name
-    return None
+        for k in d.iterdir() if d.is_dir() else []:
+            if k.is_dir() and KOVA_DESENI.fullmatch(k.name):
+                klasorler[k.name] = max(klasorler.get(k.name, 0), k.stat().st_mtime)
+    if not klasorler:
+        return None, 0
+    return max(sorted(klasorler), key=klasorler.get), len(klasorler)
 
 
 def _npx_kilitleri(ev: Path, proje: Path | None) -> dict:
@@ -99,21 +109,15 @@ def _npx_kilitleri(ev: Path, proje: Path | None) -> dict:
     return sonuc
 
 
-def _yedekler(veri: Path) -> list[dict]:
-    sonuc = []
-    for meta_yolu in sorted((veri / "yedekler").glob("*.json"), reverse=True):
-        meta, _ = o.json_oku(meta_yolu)
-        arsiv = meta_yolu.with_suffix(".tar.gz")
-        if isinstance(meta, dict) and arsiv.exists():
-            sonuc.append({"ad": meta.get("ad"), "yer": meta.get("yer"), "yol": meta.get("yol"),
-                          "proje": meta.get("proje"), "tarih": meta.get("zaman"), "neden": meta.get("neden"),
-                          "arsiv": str(arsiv)})
-    return sonuc
+def _yedekler(claude: Path) -> list[dict]:
+    return [{"ad": m.get("ad"), "yer": m.get("yer"), "yol": m.get("yol"), "proje": m.get("proje"),
+             "tarih": m.get("zaman"), "neden": m.get("neden"), "arsiv": str(arsiv)}
+            for m, arsiv in o.yedekleri_listele(claude)]
 
 
 def tara(claude: Path, proje: Path | None) -> dict:
-    ev = o.ev_dizini(claude)
-    if proje and (proje == ev or proje == claude):
+    ev = o.ev_dizini()
+    if proje and o.ev_ya_da_claude_mi(proje, claude):
         proje = None
     git_kok = o.git_koku(proje) if proje else None
     ayarlar, ayar_hatalari = o.ayarlari_oku(claude, proje)
@@ -124,6 +128,7 @@ def tara(claude: Path, proje: Path | None) -> dict:
     kilitler = _npx_kilitleri(ev, proje)
     ctx = {"ayarlar": ayarlar, "kayit": kayit, "git_kok": git_kok}
     skills: list[dict] = []
+    kova, kova_sayisi = _kova(claude)
 
     # Kişisel (global) skill'ler
     kisisel = claude / "skills"
@@ -138,9 +143,9 @@ def tara(claude: Path, proje: Path | None) -> dict:
                 kaynak = "npx-skills"
             skills.append(_skill(d, "global", kaynak, ctx))
         # claude.ai'den eşitlenenler
-        for kova in sorted((kisisel / "synced").glob("*")):
-            if kova.is_dir():
-                for d in sorted(kova.iterdir()):
+        for esitlenen in sorted((kisisel / "synced").glob("*")):
+            if esitlenen.is_dir() and kova in (None, esitlenen.name):
+                for d in sorted(esitlenen.iterdir()):
                     if d.is_dir() and (d / "SKILL.md").exists():
                         skills.append(_skill(d, "claude.ai", "claude.ai", ctx))
 
@@ -189,8 +194,7 @@ def tara(claude: Path, proje: Path | None) -> dict:
             yol = kurulumlar[-1].get("installPath") if isinstance(kurulumlar[-1], dict) else None
             if yol:
                 eklenti_skilleri(Path(yol), anahtar.split("@")[0], "kullanici")
-    # claude.ai'den eşitlenen ve kuruluşun masaüstü uygulamasına verdiği plugin'ler (yalnızca bu hesabın klasörü)
-    kova = _kova(claude)
+    # claude.ai'den eşitlenen ve kuruluşun masaüstü uygulamasına verdiği plugin'ler (skill'lerle aynı hesap klasörü)
     if kova:
         hesap, kurulus = kova.split("_", 1)
         for tur, ust in (("kurulus", ev / "Library" / "Application Support" / "Claude" / "local-agent-mode-sessions"
@@ -202,6 +206,8 @@ def tara(claude: Path, proje: Path | None) -> dict:
 
     # Uyarılar
     uyarilar = list(ayar_hatalari)
+    if kova_sayisi > 1:
+        uyarilar.append(f"claude.ai'den eşitlenen {kova_sayisi} hesap klasörü var; yalnızca en son değişeni sayıldı")
     adlar: dict[str, list] = {}
     for s in skills:
         if s["yer"] != "plugin":
@@ -241,7 +247,7 @@ def tara(claude: Path, proje: Path | None) -> dict:
         "uyarilar": uyarilar,
         "npx_kilitleri": kilitler,
         "find_skills": find_skills,
-        "yedekler": _yedekler(o.veri_dizini(claude)),
+        "yedekler": _yedekler(claude),
     }
 
 
@@ -270,16 +276,20 @@ def _uzak_agac(s: dict):
 def _kontrol_et(s: dict, cwd: Path) -> dict:
     temel = {"ad": s.get("ad"), "yer": s.get("yer"), "proje": s.get("proje"), "depo": s.get("depo"),
              "sahip_depo": s.get("sahip_depo"), "alt_yol": s.get("alt_yol"), "ref": s.get("ref"),
-             "yerel_commit": s.get("commit")}
+             "yerel_commit": s.get("commit"), "yerel_agac": s.get("agac"), "zaman": o.simdi()}
     if not s.get("depo"):
         return {**temel, "durum": "kaynak-bilinmiyor"}
+    try:
+        depo, ref = o.depo_dogrula(s["depo"]), o.ref_dogrula(s.get("ref")) or "HEAD"
+    except o.Hata as e:
+        return {**temel, "durum": "kontrol-edilemedi", "hata": str(e)}
     if s.get("agac"):
         uzak, hata = _uzak_agac(s)
         if uzak:
             return {**temel, "durum": "guncel" if uzak == s["agac"] else "skill-degisti", "yontem": "github-agac"}
         if hata and hata != "github-degil" and "bulunamadı" in hata:
             return {**temel, "durum": "kontrol-edilemedi", "hata": hata}
-    kod, out, err = o.git(["ls-remote", s["depo"], s.get("ref") or "HEAD"], cwd, timeout=20)
+    kod, out, err = o.git(["ls-remote", "--", depo, ref], cwd, timeout=20)
     satir = next((x for x in out.splitlines() if x.strip()), "")
     if kod != 0 or not satir:
         return {**temel, "durum": "kontrol-edilemedi", "hata": (err.strip() or "ref bulunamadı")[-200:]}
@@ -291,6 +301,16 @@ def _kontrol_et(s: dict, cwd: Path) -> dict:
     return {**temel, "durum": durum, "uzak_commit": uzak, "yontem": "ls-remote"}
 
 
+def _onbellek_gecerli(e, s: dict, varsayilan_zaman) -> bool:
+    """Önbellekteki sonuç 24 saatten taze ve skill o zamandan beri değişmemiş (kaynak, commit) mi."""
+    if not isinstance(e, dict):
+        return False
+    zaman = o.zaman_coz(e.get("zaman") or varsayilan_zaman)
+    ayni = all(e.get(a) == s.get(b) for a, b in (("depo", "depo"), ("ref", "ref"), ("alt_yol", "alt_yol"),
+                                                 ("yerel_commit", "commit"), ("yerel_agac", "agac")))
+    return ayni and zaman is not None and datetime.now().astimezone() - zaman < timedelta(hours=24)
+
+
 def guncelleme_kontrol(claude: Path, zorla: bool) -> dict:
     from concurrent.futures import ThreadPoolExecutor
     veri = o.veri_dizini(claude)
@@ -298,17 +318,18 @@ def guncelleme_kontrol(claude: Path, zorla: bool) -> dict:
     ob, _ = o.json_oku(ob_yolu)
     ob = ob if isinstance(ob, dict) else {}
     gk = ob.get("guncelleme") or {}
-    zaman = o.zaman_coz(gk.get("zaman"))
     kayit = o.kayit_oku(claude)
     kurulu = {k: s for k, s in kayit.get("skills", {}).items() if s.get("durum") == "kurulu"}
-    if not zorla and zaman and datetime.now().astimezone() - zaman < timedelta(hours=24) \
-            and set(gk.get("sonuclar") or {}) == set(kurulu):
-        return {**gk, "onbellekten": True}
+    eski = gk.get("sonuclar") if isinstance(gk.get("sonuclar"), dict) else {}
+    gecerli = {} if zorla else {k: eski[k] for k, s in kurulu.items() if _onbellek_gecerli(eski.get(k), s, gk.get("zaman"))}
+    sorulacak = {k: s for k, s in kurulu.items() if k not in gecerli}
+    if not sorulacak and gk:
+        return {**gk, "sonuclar": gecerli, "onbellekten": True}
     cwd = veri if veri.is_dir() else Path.home()
     with ThreadPoolExecutor(max_workers=6) as havuz:
-        isler = {k: havuz.submit(_kontrol_et, s, cwd) for k, s in kurulu.items()}
-        sonuclar = {k: f.result() for k, f in isler.items()}
-    gk = {"zaman": o.simdi(), "sonuclar": sonuclar}
+        isler = {k: havuz.submit(_kontrol_et, s, cwd) for k, s in sorulacak.items()}
+        yeni = {k: f.result() for k, f in isler.items()}
+    gk = {"zaman": o.simdi(), "sonuclar": {k: yeni.get(k) or gecerli[k] for k in kurulu}}
     if veri.is_dir():
         o.json_yaz(ob_yolu, {**ob, "guncelleme": gk})
     return {**gk, "onbellekten": False}
@@ -376,13 +397,12 @@ def tablo(t: dict) -> str:
 def main() -> int:
     ap = argparse.ArgumentParser(description="Kurulu skill'lerin envanteri (salt okunur).")
     ap.add_argument("--proje", help="Proje klasörü (varsayılan: çalışma klasörü)")
-    ap.add_argument("--claude-dir", help="Test için ~/.claude yerine kullanılacak klasör")
     ap.add_argument("--tablo", action="store_true", help="İnsan okuyacağı tablo")
     ap.add_argument("--ozet", action="store_true", help="Açılış için kısa durum")
-    ap.add_argument("--guncelleme", action="store_true", help="Kaynağı bilinen skill'lerin deposunda yeni commit var mı bak (günde bir)")
+    ap.add_argument("--guncelleme", action="store_true", help="Kaynağı bilinen skill'lerin deposunda yeni commit var mı bak (her skill için günde bir)")
     ap.add_argument("--zorla", action="store_true", help="--guncelleme önbelleğini yok say")
     a = ap.parse_args()
-    claude = o.claude_dizini(a.claude_dir)
+    claude = o.claude_dizini()
     t = tara(claude, o.proje_dizini(a.proje))
     if a.guncelleme:
         try:
@@ -399,4 +419,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(o.json_ana(main))

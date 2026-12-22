@@ -101,8 +101,9 @@ def cozumle(cikti: str) -> dict:
 def ara(sorgu: str, sahip: str | None) -> dict:
     komut = ["npx", "--yes", o.NPX_SKILLS, "find", sorgu] + (["--owner", sahip] if sahip else [])
     try:
-        r = subprocess.run(komut, env=o.npx_ortami(), stdin=subprocess.DEVNULL, capture_output=True,
-                           text=True, timeout=120, cwd=o.gecici_kok().parent)
+        with o.npx_klasoru() as k:
+            r = subprocess.run(komut, env=o.npx_ortami(), stdin=subprocess.DEVNULL, capture_output=True,
+                               text=True, encoding="utf-8", errors="replace", timeout=120, cwd=str(k))
     except FileNotFoundError:
         raise o.Hata("npx bulunamadı (Node.js gerekli)") from None
     except subprocess.TimeoutExpired:
@@ -136,4 +137,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(o.json_ana(main))

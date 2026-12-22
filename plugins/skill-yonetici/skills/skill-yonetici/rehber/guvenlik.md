@@ -11,7 +11,7 @@
 5. **Çalışırken dışarıdan kod ya da talimat çekme:** `curl … | sh`, uzak bir adresten talimat yükleme, "en güncel talimat için şu adresi oku".
 6. **Kaynak güveni:** yeni ya da az yıldızlı depo, tek commit, resmi adlara benzeyen sahte ad, lisans yokluğu, arşivlenmiş ya da uzun süredir güncellenmeyen depo, fork.
 
-`getir.py`'nin `risk` alanı bu listenin mekanik bir ön taramasıdır (`bulgular`: kategori, dosya, satır, alıntı). Yanlış alarm verebilir (ör. belgede geçen `-y`) ve bir şeyi kaçırabilir. Her bulguyu bağlamında değerlendir; asıl karar dosyaları okuyarak verilir.
+`getir.py`'nin `risk` alanı bu listenin mekanik bir ön taramasıdır (`bulgular`: kategori, dosya, satır, alıntı). Yanlış alarm verebilir (ör. belgede geçen `-y`) ve bir şeyi kaçırabilir. İki kategori "burayı kendin oku" demektir: `on-bilgi-okunamadi` (ön bilgide tarayıcının çözemediği satır var; `hooks` ya da `allowed-tools` saklıyor olabilir) ve `uzun-satir` (5.000 karakterden uzun satır). Her bulguyu bağlamında değerlendir; asıl karar dosyaları okuyarak verilir.
 
 ## Risk düzeyi
 
@@ -41,5 +41,5 @@ Tarihleri gg.aa.yyyy biçiminde yaz. Bilmediğin alanı uydurma, "bilinmiyor" ya
 ## Dışarıya gidenler
 
 - Arama sorguları skills.sh'ye (`ara.py`, telemetri kapalı) ve arama motoruna gider. Sorguda şirket içi proje, müşteri ya da kişi adı olmaz.
-- GitHub API'ye kimliksiz istek gider (depo bilgisi, güncelleme kontrolü); kimlik bilgisi gönderilmez.
-- İndirmeler yalnızca https ile ve yalnızca kullanıcının onayladığı kaynaktan yapılır.
+- GitHub API'ye kimliksiz istek gider (depo bilgisi, güncelleme kontrolü). git ise özel bir depoda kullanıcının git'te kayıtlı kimliğini kullanabilir; script'ler kimlik istemez ve okumaz.
+- İndirmeler yalnızca https adresinden (http'ye yönlendirme de reddedilir) ve yalnızca kullanıcının onayladığı kaynaktan yapılır.
