@@ -2,54 +2,52 @@
 
 **Claude Code skill'lerini Türkçe bul, incele, kur ve yönet.**
 
-skill-yonetici, Claude Code'a eklenen bir plugin. İçindeki tek skill, senin yerine skill arar, bulduğu skill'in bütün dosyalarını güvenlik açısından okur, ne yaptığını Türkçe anlatır ve ancak sen onaylarsan kurar. Kurulu skill'lerini listeler, kapatır, kaldırır, geri getirir, günceller; bir oturumda hangi skill'lerin kullanıldığını da gösterir.
+> v0.1.0, deneme sürümü · macOS'ta denendi · MIT lisansı
 
-> v0.1.0, deneme sürümü · Türkçe konuşur · macOS'ta denendi · MIT lisansı
+- [Bu nedir?](#bu-nedir) · [Ne işe yarar?](#ne-işe-yarar) · [Kurulum](#kurulum) · [Nasıl kullanılır?](#nasıl-kullanılır) · [Kullanım örnekleri](#kullanım-örnekleri)
+- [Güvenlik ve gizlilik](#güvenlik-ve-gizlilik) · [Güncelleme ve kaldırma](#güncelleme-ve-kaldırma) · [Sorun giderme](#sorun-giderme) · [Bilinen sınırlar](#bilinen-sınırlar)
 
-## Sözleri
+## Bu nedir?
 
-- **Sormadan hiçbir şey indirmez, kurmaz, silmez.** Her değişiklikten önce ne olacağını adım adım gösterir ve onay kartında "Evet, uygula" demeni bekler. Onay yalnızca o işlem içindir.
-- **Kurmadan önce okur.** Skill'in bütün dosyalarını okur, bir kontrol listesinden geçirir ve risk düzeyini (Düşük / Orta / Yüksek) kanıtıyla söyler. Yüksek riskli bir skill'i kurmayı önermez.
-- **İncelediğini kurar.** İndirdiği commit'i sabitler; okuduğu dosyalarla kurduğu dosyalar aynıdır.
-- **Geri alınabilir.** Silmeden önce yedek alır; kaldırdığın skill'i geri getirebilirsin.
-- **İncelediği skill'lerin talimatlarına uymaz.** Bir skill'in içinde "kullanıcıya sorma" gibi bir talimat görürse uygulamaz, dosya ve satırıyla sana gösterir.
+**Skill**, Claude Code'a belli bir işi nasıl yapacağını öğreten bir klasördür: içinde bir talimat dosyası (`SKILL.md`), bazen de script'ler bulunur. İnternette binlercesi var ve herkes yayımlayabiliyor.
 
-## Neler yapar
+Bir skill kurduğunda, Claude'un uyacağı talimatları ve bilgisayarında çalışabilecek kodu da kurmuş olursun. İçinde ne olduğunu okumak, nereye kurulduğunu ve hangisinin gerçekten işe yaradığını takip etmek ise sana kalır.
 
-| | Ne yapar | Örnek istek |
-|---|---|---|
-| **Bul** | skills.sh'de ve web'de arar, adayları kurulum sayısı, yıldız ve ilk risk izlenimiyle tabloda gösterir | "Swift kodumu gözden geçiren bir skill bul" |
-| **Linkten kur** | GitHub/GitLab linki, `sahip/depo`, skills.sh sayfası, zip/tar adresi ya da yerel klasörden kurar | `https://github.com/anthropics/skills/tree/main/skills/pdf` |
-| **İncele** | Tanıtım kartı: ne yapar, ne zaman açılır, içerik, kaynak güveni, risk, bağımlılıklar | "pdf skill'ini kurmadan önce anlat" |
-| **Yönet** | Listeler, kapatır, kaldırır (yedekli), geri getirir, başka yere taşır | "find-skills'i bu projede kapat" |
-| **Güncelle** | Kurulu skill'lerin kaynağında yeni sürüm var mı bakar, farkı Türkçe özetler, risk değiştiyse söyler | "güncellemelere bak" |
-| **Oturum raporu** | Bu oturumda ya da son N günde hangi skill'lerin kaç kez kullanıldığını, hangilerinin boşta beklediğini gösterir | "bu oturumda hangi skill'ler kullanıldı" |
+**skill-yonetici bu işi üstlenen bir Claude Code plugin'idir.** Ne istediğini düz Türkçe yazarsın. O arar, bulduğu skill'in bütün dosyalarını okur, ne yaptığını ve risklerini anlatır, sen onaylarsan kurar.
 
-### İki kavram
+## Ne işe yarar?
 
-Her skill için iki karar verirsin; skill-yonetici önerir, gerekçesini söyler:
+| | Ne yapar |
+|---|---|
+| **Bul** | skills.sh'de ve web'de arar; adayları kurulum sayısı, yıldız ve ilk risk izlenimiyle tabloda gösterir |
+| **İncele** | Kurmadan önce bütün dosyaları okur; ne yaptığını, kaynağını, risklerini ve bağımlılıklarını bir kartta anlatır |
+| **Kur** | Aramadan, GitHub/GitLab linkinden, zip/tar adresinden ya da yerel klasörden kurar |
+| **Yönet** | Kurulu skill'leri listeler, kapatır, taşır, yedek alarak kaldırır ve geri getirir |
+| **Güncelle** | Kaynakta yeni sürüm var mı bakar, neyin değiştiğini Türkçe özetler |
+| **Raporla** | Hangi skill'lerin kullanıldığını, hangilerinin boşuna yer kapladığını gösterir |
 
-- **Nerede çalışsın:** her yerde · sadece bu projede (yalnız ben) · bu projede, ekiple · her yerde ama bazı projelerde kapalı.
-- **Nasıl açılsın:** *Ben çağırınca* (yalnızca `/ad` yazınca; varsayılan öneri) · *Claude gerektiğinde* (konu uyunca Claude kendisi açar; açıklaması her oturumda context'te yer kaplar) · *Kapalı*.
-
-## Gereksinimler
-
-- **Claude Code** (masaüstü uygulamasının Code sekmesi ya da terminal).
-- **Python 3.12 veya üstü**, `python3` adıyla PATH'te. macOS'un kendi `python3`'ü daha eskidir; kontrol et:
-  ```bash
-  python3 --version
-  ```
-  3.12'den küçükse Homebrew ile kur:
-  ```bash
-  brew install python
-  ```
-  Ek Python paketi gerekmez; script'ler yalnızca standart kütüphaneyi kullanır.
-- **git**: GitHub/GitLab'dan indirme için.
-- **Node.js (npx)**: yalnızca skills.sh araması için. Yoksa arama web ve GitHub üzerinden yapılır.
+Sormadan hiçbir şey indirmez, kurmaz ya da silmez.
 
 ## Kurulum
 
-Claude Code içinde, sırayla:
+### 1. Gerekenler
+
+| Gereken | Ne için | Kontrol |
+|---|---|---|
+| Claude Code 2.1.129 veya üstü | Skill'leri açma ve kapatma ayarı | `claude --version` |
+| Python 3.12 veya üstü | Script'ler (ek paket gerekmez) | `python3 --version` |
+| git | GitHub ve GitLab'dan indirme | `git --version` |
+| Node.js (isteğe bağlı) | skills.sh araması; yoksa web'de arar | `npx --version` |
+
+macOS'un kendi `python3`'ü eskidir. 3.12'den küçükse:
+
+```bash
+brew install python
+```
+
+### 2. Plugin'i kur
+
+Claude Code'un içinde, sırayla:
 
 ```
 /plugin marketplace add severumut/skill-yonetici
@@ -59,9 +57,12 @@ Claude Code içinde, sırayla:
 /plugin install skill-yonetici@skill-yonetici
 ```
 
-Sonra `/reload-plugins` yaz ya da yeni bir oturum aç.
+```
+/reload-plugins
+```
 
-Terminalden de kurulabilir:
+<details>
+<summary>Terminalden kurmak istersen</summary>
 
 ```bash
 claude plugin marketplace add severumut/skill-yonetici
@@ -71,82 +72,198 @@ claude plugin marketplace add severumut/skill-yonetici
 claude plugin install skill-yonetici@skill-yonetici
 ```
 
-**Depo private ise:** Claude Code depoyu senin makinedeki git kimliğinle indirir ve şifre sormaz. Önce depo sahibinin seni collaborator olarak eklemiş olması, sonra makinende GitHub girişinin hazır olması gerekir (`gh auth login` ya da çalışan bir SSH anahtarı). Giriş yoksa kurulum "clone failed" gibi bir hatayla durur.
+Ardından yeni bir Claude Code oturumu aç.
 
-## Kullanım
+</details>
+
+### 3. Dene
 
 ```
 /skill-yonetici:skill-yonetici
 ```
 
-Boş bırakırsan menü açılır. Arkasına düz Türkçe de yazabilirsin:
+Menü açılıyorsa kurulum tamamdır. İlk açılışta kendini kısaca tanıtır.
+
+## Nasıl kullanılır?
+
+Tek komut var. Boş yazarsan menü açılır, arkasına isteğini yazarsan doğrudan o işe geçer:
+
+```
+/skill-yonetici:skill-yonetici <ne istediğini yaz>
+```
+
+`/skill-yo` yazıp listeden seçmen yeterli. Claude bu komutu kendiliğinden çalıştırmaz; yalnızca sen çağırınca açılır.
+
+### Kurarken vereceğin iki karar
+
+Her skill için önerisini gerekçesiyle söyler, kararı sen verirsin.
+
+**Nerede çalışsın?**
+
+| Seçenek | Ne zaman |
+|---|---|
+| Her yerde | Birden çok projede işine yarayacaksa |
+| Sadece bu projede, yalnız ben | Tek bir projeye özgüyse |
+| Bu projede, ekiple | Ekip arkadaşların da kullanacaksa (commit'i sen yaparsın) |
+| Her yerde, bazı projelerde kapalı | Genelde lazım ama belli projelerde araya girmesin istiyorsan |
+
+**Nasıl açılsın?**
+
+| Seçenek | Ne olur |
+|---|---|
+| Ben çağırınca (varsayılan öneri) | Yalnızca `/ad` yazınca çalışır, context'te yer kaplamaz |
+| Claude gerektiğinde | Konu uyunca Claude kendisi açar; açıklaması her oturumda context'te yer kaplar |
+| Kapalı | Silinmez ama çalışmaz |
+
+## Kullanım örnekleri
+
+### Skill bul
 
 ```
 /skill-yonetici:skill-yonetici Swift kodumu gözden geçiren bir skill bul
+```
+
+Adayları tabloda gösterir, elediklerini de nedeniyle yazar. Birini seçince inceleme için izin ister. İlk aramada, arama adımlarını kullandığı `find-skills` skill'ini kurmayı önerebilir; istemezsen onsuz da arar.
+
+### Linkten kur
+
+```
 /skill-yonetici:skill-yonetici https://github.com/anthropics/skills/tree/main/skills/pdf
+```
+
+`sahip/depo`, skills.sh sayfası, GitLab linki, zip/tar adresi ve yerel klasör de olur. Kurmadan önce şuna benzer bir kart görürsün (temsili örnek):
+
+```
+ornek-skill  ·  ornek/depo @ a1b2c3d  ·  MIT
+Ne yapar   : Commit mesajlarını tek biçime getirir
+Nasıl      : /ornek-skill son commit'i düzelt
+İçerik     : 3 dosya, 6 KB; 1 script; hook yok
+Güven      : 1.200 yıldız, son commit 02.12.2026
+Risk       : Düşük; ağ çağrısı ve dosya silme yok
+Öneri      : Her yerde + Ben çağırınca
+```
+
+### Kurmadan yalnızca anlat
+
+```
+/skill-yonetici:skill-yonetici anthropics/skills içindeki pdf skill'ini anlat, kurma
+```
+
+### Kurulu skill'leri gör
+
+```
+/skill-yonetici:skill-yonetici kurulu skill'lerimi listele
+```
+
+### Kapat, kaldır, geri getir
+
+```
 /skill-yonetici:skill-yonetici find-skills'i bu projede kapat
-/skill-yonetici:skill-yonetici bu oturumda hangi skill'ler kullanıldı
+```
+
+```
+/skill-yonetici:skill-yonetici find-skills'i kaldır
+```
+
+```
+/skill-yonetici:skill-yonetici find-skills'i geri getir
+```
+
+### Güncellemelere bak
+
+```
 /skill-yonetici:skill-yonetici güncellemelere bak
 ```
 
-Komut adı plugin'den geldiği için iki parçalıdır; `/skill-yo` yazıp listeden seçmen yeterli. Claude bu skill'i kendiliğinden açmaz, yalnızca sen çağırınca çalışır.
+### Neyi gerçekten kullanıyorum?
 
-### Bir kurulum nasıl akar
+```
+/skill-yonetici:skill-yonetici son 30 günde hangi skill'ler kullanıldı
+```
+
+Bulunduğun projedeki oturumlara bakar. Hiç açılmamış ama her oturumda context'te yer kaplayan skill'leri de gösterir, istersen kapatır.
+
+### Bir kurulum nasıl ilerler?
 
 ```mermaid
 flowchart TD
-    A[İstek: bul ya da link ver] --> B[Adaylar tablosu]
-    B --> C{İnceleme izni}
+    A[İsteğini yaz ya da link ver] --> B[Adaylar]
+    B --> C{İnceleyeyim mi?}
     C -->|Evet| D[Geçici klasöre indir, bütün dosyaları oku]
-    D --> E[Tanıtım kartı + risk]
-    E --> F[Nerede çalışsın, nasıl açılsın önerisi]
-    F --> G{Plan + onay kartı}
-    G -->|Evet, uygula| H[Kur, doğrula, geçici klasörü sil]
-    G -->|Vazgeç| I[Geçici klasörü sil]
+    C -->|Hayır| X[Hiçbir şey indirilmez]
+    D --> E[Tanıtım kartı ve risk]
+    E --> F[Nerede çalışsın, nasıl açılsın?]
+    F --> G{Planı onaylıyor musun?}
+    G -->|Evet| H[Kur, doğrula, geçici klasörü sil]
+    G -->|Hayır| I[Geçici klasörü sil]
 ```
 
-## Güncelleme
+## Güvenlik ve gizlilik
 
-Üçüncü taraf plugin'lerde otomatik güncelleme varsayılan olarak kapalıdır. Yeni sürümü almak için:
+- **Önce sorar.** Her değişiklikten önce ne olacağını adım adım gösterir. Onay yalnızca o işlem içindir.
+- **Kurmadan önce okur.** Riski Düşük, Orta ya da Yüksek olarak, kanıtıyla söyler. Yüksek riskli bir skill'i kurmayı önermez.
+- **İncelediğini kurar.** Okuduğu dosyalarla kurduğu dosyaların aynı olduğunu parmak iziyle (SHA-256) denetler.
+- **Yedek alır.** Bir skill'i kaldırmadan, taşımadan ya da güncellemeden önce yedekler.
+- **İncelediği skill'in sözünü dinlemez.** "Kullanıcıya sorma" gibi bir talimat görürse uygulamaz, yerini sana gösterir.
 
-```bash
-claude plugin marketplace update skill-yonetici
-```
+İnceleme riski azaltır ama garanti vermez: incelemeyi Claude yapar ve bir şeyi gözden kaçırabilir. Emin olmadığın bir skill'i kurma.
+
+**Sormadan yaptıkları:** Durumu okuyan iki script'i ve kendi rehber dosyalarını okuması izin sorusu çıkarmaz. Bu script'ler kurulu skill'leri ve oturum kayıtlarını okur; en çok günde bir kez de kurulu skill'lerin kaynağında yeni sürüm var mı diye bakar. İndirme, kurma ve silme bu kapsamda değildir.
+
+**Bilgisayarında nereye yazar?**
+
+| Ne | Nereye |
+|---|---|
+| Kurduğu skill'ler | `~/.claude/skills/<ad>` ya da `<proje>/.claude/skills/<ad>` |
+| Açılış ayarı | `~/.claude/settings.json` ya da projenin `.claude/settings.local.json` dosyasındaki `skillOverrides` |
+| Projede git'e girmemesi gereken dosyalar | Projenin `.git/info/exclude` dosyası |
+| Kendi kaydı, önbellek ve yedekler | `~/.claude/skill-yonetici/` |
+| Geçici indirmeler | Sistemin geçici klasöründe `skill-yonetici/`; iş bitince silinir |
+
+**Dışarıya ne gider?** Arama sorguların skills.sh'ye (telemetri kapalı) ve web aramasına, depo bilgisi istekleri kimliksiz olarak GitHub'a gider. İndirmeler, onayladığın kaynaktan yapılır. Script'ler dosya içeriğini ya da konuşmanı bir yere göndermez. Oturum raporu yerel kayıtlardan yalnızca skill adlarını, sayıları ve zamanları çıkarır.
+
+## Güncelleme ve kaldırma
+
+Güncellemek için terminalde:
 
 ```bash
 claude plugin update skill-yonetici@skill-yonetici
 ```
 
-İstersen `/plugin` → Marketplaces sekmesinden otomatik güncellemeyi açabilirsin.
+Otomatik güncelleme varsayılan olarak kapalıdır; `/plugin` → **Marketplaces** sekmesinden açabilirsin.
 
-## Kaldırma
+Kaldırmak için:
 
 ```bash
 claude plugin uninstall skill-yonetici@skill-yonetici
 ```
 
-skill-yonetici'nin kaydı, önbelleği ve aldığı yedekler `~/.claude/skill-yonetici/` altındadır; plugin kaldırılınca orada kalır. Kurduğu skill'ler de yerinde kalır.
+Kurduğu skill'ler, kayıtlar ve yedekler yerinde kalır.
 
-## Nereye ne yazar, dışarıya ne gider
+## Sorun giderme
 
-- **Kurduğu skill'ler:** `~/.claude/skills/<ad>` (her yerde) ya da `<proje>/.claude/skills/<ad>` (proje).
-- **Açılış ayarları:** `~/.claude/settings.json` ya da projenin `.claude/settings.local.json` dosyasında tek bir `skillOverrides` satırı.
-- **Kendi kaydı, önbellek, yedekler:** `~/.claude/skill-yonetici/`.
-- **Geçici indirmeler:** sistemin geçici klasöründe `skill-yonetici/`; iş bitince silinir.
-- **Dışarıya giden:** skills.sh'ye arama sorgusu (telemetri kapalı), GitHub API'ye kimliksiz depo bilgisi istekleri, onayladığın kaynaktan https ile indirme. Kimlik bilgisi, dosya içeriği ya da konuşma gönderilmez.
-- **Oturum raporu:** Claude Code'un yerel oturum kayıtlarını okur; yalnızca skill adlarını ve sayıları gösterir.
+| Belirti | Çözüm |
+|---|---|
+| Komut listede yok | `/reload-plugins` yaz ya da yeni oturum aç |
+| "Python 3.12 ya da üstü gerekli" | `brew install python` ile kur, `python3 --version` ile kontrol et |
+| "npx bulunamadı" | Node.js kur ya da "find-skills olmadan araştır" seçeneğini kullan |
+| Kurduğun skill görünmüyor | `/reload-skills` yaz; "Kapalı" kurulduysa menüden aç |
+| "GitHub API saatlik sınırı doldu" | Kimliksiz sınır saatte 60 istektir; bir süre sonra yeniden dene |
+| Plugin kurulurken GitHub'a erişilemiyor | Terminalde `git ls-remote https://github.com/severumut/skill-yonetici` çalışıyor mu bak |
+
+Çözülmezse [issue aç](https://github.com/severumut/skill-yonetici/issues). Hata mesajını ekle ama parola, token ya da özel proje adı paylaşma.
 
 ## Bilinen sınırlar
 
-- Cowork, bulut oturumları ve claude.ai sohbeti `~/.claude/skills`'i okumaz; oradaki skill'ler claude.ai'den yönetilir.
+- Yalnızca macOS'ta denendi. Linux ve Windows'ta denenmedi.
+- Cowork, bulut oturumları ve claude.ai sohbeti bu skill'leri görmez; oradakiler claude.ai'den yönetilir.
 - Plugin ile gelen skill'ler tek tek kapatılamaz; plugin'in tamamı `/plugin` ile kapatılır.
-- Proje ayarının aynı skill için global ayarı ezdiği varsayılıyor; Claude Code bunu `skillOverrides` için belgelemiyor. skill-yonetici böyle bir karışımda seni uyarır.
-- Commit, push ya da PR yapmaz. "Ekiple" kurulan skill'in dosyalarını hazırlar; commit'i sen yaparsın.
-- Şirket cihazındaysan, dışarıdan skill kurmadan önce şirketinin kurallarına bak.
+- Aynı skill için hem "her yerde" hem "bu projede" ayarı varsa proje ayarının geçerli olduğu varsayılır. Claude Code bunu belgelemiyor; skill-yonetici böyle bir durumda seni uyarır.
+- Şirket cihazındaysan dışarıdan skill kurmadan önce şirketinin kurallarına bak.
 
 ## Katkı
 
-Geliştirme notları ve kurallar [AGENTS.md](AGENTS.md)'de; Claude Code bu depoda çalışırken onları [CLAUDE.md](CLAUDE.md) üzerinden okur. Değişiklik geçmişi [CHANGELOG.md](CHANGELOG.md)'de.
+Geliştirme kuralları [AGENTS.md](AGENTS.md)'de, değişiklik geçmişi [CHANGELOG.md](CHANGELOG.md)'de. Hata bildirimi ve öneriler için [issue](https://github.com/severumut/skill-yonetici/issues) açabilirsin.
 
 ## Lisans
 

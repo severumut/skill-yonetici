@@ -1,0 +1,14 @@
+{
+  "name": "skill-yonetici",
+  "owner": { "name": "severumut" },
+  "description": "Claude Code skill'lerini Türkçe bulan, inceleyen, kuran ve yöneten skill-yonetici plugin'i.",
+  "plugins": [
+    {
+      "name": "skill-yonetici",
+      "source": "./plugins/skill-yonetici",
+      "description": "Skill bulur, güvenlik açısından inceler, kurar, kaldırır, kapatır, günceller; oturumda hangi skill'lerin kullanıldığını raporlar. Türkçe.",
+      "category": "productivity",
+      "tags": ["skills", "turkce", "yonetim"]
+    }
+  ]
+}

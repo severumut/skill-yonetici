@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+.DS_Store
+
+# yerel review raporları
+pr-review-*.md
+security-review-*.md
