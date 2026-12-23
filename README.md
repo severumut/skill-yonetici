@@ -1,32 +1,41 @@
 # skill-yonetici
 
-**Claude Code skill'lerini Türkçe bul, incele, kur ve yönet.**
+**Claude Code'a skill bulan, kurmadan önce içini okuyup sana anlatan ve kurduklarını yöneten bir plugin.**
+
+Ne istediğini düz Türkçe yazarsın. skill-yonetici uygun skill'leri arar, seçtiğinin bütün dosyalarını okur, ne yaptığını ve risklerini anlatır, onaylarsan kurar. Sonrasında kapatır, taşır, günceller, kaldırır ve geri getirir. Hepsi tek komutla.
 
 > v0.1.0, deneme sürümü · macOS'ta denendi · MIT lisansı
 
-- [Bu nedir?](#bu-nedir) · [Ne işe yarar?](#ne-işe-yarar) · [Kurulum](#kurulum) · [Nasıl kullanılır?](#nasıl-kullanılır) · [Kullanım örnekleri](#kullanım-örnekleri)
-- [Güvenlik ve gizlilik](#güvenlik-ve-gizlilik) · [Güncelleme ve kaldırma](#güncelleme-ve-kaldırma) · [Sorun giderme](#sorun-giderme) · [Bilinen sınırlar](#bilinen-sınırlar)
+[Ne yapar?](#ne-yapar) · [Kurulum](#kurulum) · [Kullanım](#kullanım) · [Nasıl çalışır?](#nasıl-çalışır) · [Güvenlik ve gizlilik](#güvenlik-ve-gizlilik) · [Güncelleme ve kaldırma](#güncelleme-ve-kaldırma) · [Sorun giderme](#sorun-giderme) · [Bilinen sınırlar](#bilinen-sınırlar)
 
-## Bu nedir?
+## Ne yapar?
 
-**Skill**, Claude Code'a belli bir işi nasıl yapacağını öğreten bir klasördür: içinde bir talimat dosyası (`SKILL.md`), bazen de script'ler bulunur. İnternette binlercesi var ve herkes yayımlayabiliyor.
+| | Sen istersin | O yapar |
+|---|---|---|
+| **Bul** | "Swift kodumu gözden geçiren bir skill bul" | skills.sh'de ve web'de arar, adayları tabloda karşılaştırır, elediklerini nedeniyle yazar |
+| **İncele** | "Şu linkteki skill'i anlat, kurma" | Bütün dosyalarını okur; ne yaptığını, kaynağını, risklerini ve ihtiyaçlarını bir kartta özetler |
+| **Kur** | Bir GitHub/GitLab linki, zip/tar adresi ya da yerel klasör | İnceler, nerede ve nasıl çalışacağını sorar, planı onaylatır, kurar |
+| **Yönet** | "find-skills'i bu projede kapat" | Listeler, kapatır, taşır, yedekleyip kaldırır, geri getirir |
+| **Güncelle** | "Güncellemelere bak" | Kaynakta yeni sürüm var mı bakar, neyin değiştiğini Türkçe özetler, seçtiklerini günceller |
+| **Raporla** | "Son 30 günde hangi skill'ler kullanıldı?" | Kullanılanları ve hiç açılmadığı halde yer kaplayanları gösterir |
 
-Bir skill kurduğunda, Claude'un uyacağı talimatları ve bilgisayarında çalışabilecek kodu da kurmuş olursun. İçinde ne olduğunu okumak, nereye kurulduğunu ve hangisinin gerçekten işe yaradığını takip etmek ise sana kalır.
+Skill kurmadan önce şuna benzer bir kart görürsün (temsili örnek):
 
-**skill-yonetici bu işi üstlenen bir Claude Code plugin'idir.** Ne istediğini düz Türkçe yazarsın. O arar, bulduğu skill'in bütün dosyalarını okur, ne yaptığını ve risklerini anlatır, sen onaylarsan kurar.
+```
+ornek-skill  ·  ornek/depo @ a1b2c3d  ·  MIT
+Ne yapar   : Commit mesajlarını tek biçime getirir
+Nasıl      : /ornek-skill son commit'i düzelt
+İçerik     : 3 dosya, 6 KB; 1 script; hook yok
+Güven      : 1.200 yıldız, son commit 02.12.2026
+Risk       : Düşük; ağ çağrısı ve dosya silme yok
+Öneri      : Her yerde + Ben çağırınca
+```
 
-## Ne işe yarar?
+### Neden gerekli?
 
-| | Ne yapar |
-|---|---|
-| **Bul** | skills.sh'de ve web'de arar; adayları kurulum sayısı, yıldız ve ilk risk izlenimiyle tabloda gösterir |
-| **İncele** | Kurmadan önce bütün dosyaları okur; ne yaptığını, kaynağını, risklerini ve bağımlılıklarını bir kartta anlatır |
-| **Kur** | Aramadan, GitHub/GitLab linkinden, zip/tar adresinden ya da yerel klasörden kurar |
-| **Yönet** | Kurulu skill'leri listeler, kapatır, taşır, yedek alarak kaldırır ve geri getirir |
-| **Güncelle** | Kaynakta yeni sürüm var mı bakar, neyin değiştiğini Türkçe özetler |
-| **Raporla** | Hangi skill'lerin kullanıldığını, hangilerinin boşuna yer kapladığını gösterir |
+**Skill**, Claude Code'a belli bir işi nasıl yapacağını öğreten bir klasördür: içinde bir talimat dosyası (`SKILL.md`), bazen de script'ler bulunur. Herkes skill yayımlayabilir. Bir skill kurduğunda, Claude'un uyacağı talimatları ve bilgisayarında çalışabilecek kodu da kurmuş olursun.
 
-Sormadan hiçbir şey indirmez, kurmaz ya da silmez.
+İçinde ne olduğunu okumak, nereye kurulduğunu hatırlamak ve hangisinin işe yaradığını takip etmek normalde sana kalır. skill-yonetici bu işi üstlenir.
 
 ## Kurulum
 
@@ -84,7 +93,7 @@ Ardından yeni bir Claude Code oturumu aç.
 
 Menü açılıyorsa kurulum tamamdır. İlk açılışta kendini kısaca tanıtır.
 
-## Nasıl kullanılır?
+## Kullanım
 
 Tek komut var. Boş yazarsan menü açılır, arkasına isteğini yazarsan doğrudan o işe geçer:
 
@@ -93,6 +102,58 @@ Tek komut var. Boş yazarsan menü açılır, arkasına isteğini yazarsan doğr
 ```
 
 `/skill-yo` yazıp listeden seçmen yeterli. Claude bu komutu kendiliğinden çalıştırmaz; yalnızca sen çağırınca açılır.
+
+### Örnekler
+
+Skill aramak:
+
+```
+/skill-yonetici:skill-yonetici Swift kodumu gözden geçiren bir skill bul
+```
+
+Linkten kurmak (`sahip/depo`, skills.sh sayfası, GitLab linki, zip/tar adresi ve yerel klasör de olur):
+
+```
+/skill-yonetici:skill-yonetici https://github.com/anthropics/skills/tree/main/skills/pdf
+```
+
+Kurmadan yalnızca anlattırmak:
+
+```
+/skill-yonetici:skill-yonetici anthropics/skills içindeki pdf skill'ini anlat, kurma
+```
+
+Kurulu olanları görmek:
+
+```
+/skill-yonetici:skill-yonetici kurulu skill'lerimi listele
+```
+
+Kapatmak, kaldırmak, geri getirmek:
+
+```
+/skill-yonetici:skill-yonetici find-skills'i bu projede kapat
+```
+
+```
+/skill-yonetici:skill-yonetici find-skills'i kaldır
+```
+
+```
+/skill-yonetici:skill-yonetici find-skills'i geri getir
+```
+
+Güncellemelere bakmak:
+
+```
+/skill-yonetici:skill-yonetici güncellemelere bak
+```
+
+Bulunduğun projede neyi gerçekten kullandığını görmek:
+
+```
+/skill-yonetici:skill-yonetici son 30 günde hangi skill'ler kullanıldı
+```
 
 ### Kurarken vereceğin iki karar
 
@@ -115,100 +176,73 @@ Her skill için önerisini gerekçesiyle söyler, kararı sen verirsin.
 | Claude gerektiğinde | Konu uyunca Claude kendisi açar; açıklaması her oturumda context'te yer kaplar |
 | Kapalı | Silinmez ama çalışmaz |
 
-## Kullanım örnekleri
-
-### Skill bul
-
-```
-/skill-yonetici:skill-yonetici Swift kodumu gözden geçiren bir skill bul
-```
-
-Adayları tabloda gösterir, elediklerini de nedeniyle yazar. Birini seçince inceleme için izin ister. İlk aramada, arama adımlarını kullandığı `find-skills` skill'ini kurmayı önerebilir; istemezsen onsuz da arar.
-
-### Linkten kur
-
-```
-/skill-yonetici:skill-yonetici https://github.com/anthropics/skills/tree/main/skills/pdf
-```
-
-`sahip/depo`, skills.sh sayfası, GitLab linki, zip/tar adresi ve yerel klasör de olur. Kurmadan önce şuna benzer bir kart görürsün (temsili örnek):
-
-```
-ornek-skill  ·  ornek/depo @ a1b2c3d  ·  MIT
-Ne yapar   : Commit mesajlarını tek biçime getirir
-Nasıl      : /ornek-skill son commit'i düzelt
-İçerik     : 3 dosya, 6 KB; 1 script; hook yok
-Güven      : 1.200 yıldız, son commit 02.12.2026
-Risk       : Düşük; ağ çağrısı ve dosya silme yok
-Öneri      : Her yerde + Ben çağırınca
-```
-
-### Kurmadan yalnızca anlat
-
-```
-/skill-yonetici:skill-yonetici anthropics/skills içindeki pdf skill'ini anlat, kurma
-```
-
-### Kurulu skill'leri gör
-
-```
-/skill-yonetici:skill-yonetici kurulu skill'lerimi listele
-```
-
-### Kapat, kaldır, geri getir
-
-```
-/skill-yonetici:skill-yonetici find-skills'i bu projede kapat
-```
-
-```
-/skill-yonetici:skill-yonetici find-skills'i kaldır
-```
-
-```
-/skill-yonetici:skill-yonetici find-skills'i geri getir
-```
-
-### Güncellemelere bak
-
-```
-/skill-yonetici:skill-yonetici güncellemelere bak
-```
-
-### Neyi gerçekten kullanıyorum?
-
-```
-/skill-yonetici:skill-yonetici son 30 günde hangi skill'ler kullanıldı
-```
-
-Bulunduğun projedeki oturumlara bakar. Hiç açılmamış ama her oturumda context'te yer kaplayan skill'leri de gösterir, istersen kapatır.
-
-### Bir kurulum nasıl ilerler?
+## Nasıl çalışır?
 
 ```mermaid
 flowchart TD
-    A[İsteğini yaz ya da link ver] --> B[Adaylar]
+    A[İsteğini yaz ya da link ver] --> B[Adayları ara, ele, tabloda göster]
     B --> C{İnceleyeyim mi?}
     C -->|Evet| D[Geçici klasöre indir, bütün dosyaları oku]
-    C -->|Hayır| X[Hiçbir şey indirilmez]
-    D --> E[Tanıtım kartı ve risk]
+    C -->|Hayır| X[Hiçbir şey kurulmaz]
+    D --> E[Tanıtım kartı ve risk düzeyi]
     E --> F[Nerede çalışsın, nasıl açılsın?]
     F --> G{Planı onaylıyor musun?}
     G -->|Evet| H[Kur, doğrula, geçici klasörü sil]
     G -->|Hayır| I[Geçici klasörü sil]
 ```
 
+### 1. Arar ve eler
+
+- İki koldan arar: `find-skills` skill'inin arama adımları (skills.sh) ve kendi web araştırması. `find-skills` kurulu değilse kurmayı önerir; istemezsen onsuz arar.
+- skills.sh sonuçlarında `find-skills`'in eşiklerini uygular. Bugünkü sürümde bunlar en az 1.000 kurulum ve 100 GitHub yıldızı. Arşivlenmiş depoları, kopyaları ve GitHub dışındaki kaynakları da eler.
+- Elediklerini nedenine göre gruplayıp gösterir. Yüksek kurulum sayısını tek başına güven işareti saymaz.
+
+### 2. İnceler
+
+Seçtiğin skill'i, izninle geçici bir klasöre indirir. Önce bir script bilinen riskli kalıpları tarar, sonra Claude bütün metin dosyalarını okur. İkili dosyalar açılmaz, risk olarak yazılır. Baktıkları:
+
+- **Script'ler:** ağ çağrısı, dosya silme, parola ve anahtar yerlerine erişim, kendini kalıcı yapma, gizlenmiş kod
+- **Yetkiler:** izin sormadan araç kullanma (`allowed-tools`), `hooks`, açılışta komut çalıştırma
+- **Talimatlar:** "kullanıcıya sorma" gibi onay atlatan ya da veri isteyen ifadeler
+- **Gizli içerik:** görünmez karakterler, HTML yorumuna saklanmış metin, uzun kodlanmış bloklar
+- **Dışarıdan çekilenler:** çalışırken internetten kod ya da talimat indirme
+- **Kaynak:** yıldız, son commit, lisans, arşiv ve fork durumu, resmi ada benzeyen sahte ad
+
+Symlink içeren, 25 MB'ı ya da 1.000 dosyayı aşan skill'ler baştan reddedilir.
+
+### 3. Risk düzeyi verir
+
+| Düzey | Ne demek | Ne yapar |
+|---|---|---|
+| **Düşük** | Yalnızca talimat ya da zararsız yerel script | Normal akış |
+| **Orta** | Ağ çağrısı, dosya silme, `hooks` gibi meşru olabilen ama dikkat isteyen şeyler | Kanıtıyla listeler, kararı sana bırakır |
+| **Yüksek** | Gizli bilgiyi dışarı gönderme, uzaktan kod çalıştırma, onay atlatma, saklanmış talimat | Kurmayı önermez; yine de istersen açık uyarıyla sorar |
+
+### 4. Onaylatır ve kurar
+
+- Önce hiçbir şeye dokunmadan plan çıkarır: hangi dosya nereye gidecek, hangi ayar değişecek. Onaylarsan aynı planı uygular, sonra sonucu denetler.
+- İncelediği dosyalarla kurduğu dosyaların aynı olduğunu parmak iziyle (SHA-256) denetler; arada değişen skill kurulmaz.
+
+### 5. Yedekler ve takip eder
+
+- Kaldırma, taşıma ve güncellemeden önce yedek alır. Yedeğin geri açıldığını ve aslıyla aynı olduğunu görmeden eskisini silmez.
+- Güncellemede yeni sürümü kurulu olanla karşılaştırır, farkı ve risk değişimini anlatır. Kendiliğinden güncelleme yapmaz.
+- Kullanım raporunu Claude Code'un bilgisayarındaki oturum kayıtlarından çıkarır.
+
 ## Güvenlik ve gizlilik
 
-- **Önce sorar.** Her değişiklikten önce ne olacağını adım adım gösterir. Onay yalnızca o işlem içindir.
-- **Kurmadan önce okur.** Riski Düşük, Orta ya da Yüksek olarak, kanıtıyla söyler. Yüksek riskli bir skill'i kurmayı önermez.
-- **İncelediğini kurar.** Okuduğu dosyalarla kurduğu dosyaların aynı olduğunu parmak iziyle (SHA-256) denetler.
-- **Yedek alır.** Bir skill'i kaldırmadan, taşımadan ya da güncellemeden önce yedekler; yedeğin geri açıldığını görmeden eskisini silmez.
-- **İncelediği skill'in sözünü dinlemez.** "Kullanıcıya sorma" gibi bir talimat görürse uygulamaz, yerini sana gösterir.
+**Neyi kod sağlar, neyi Claude?** Parmak izi denetimi, yedek denetimi ve silinecek yolun sınırlanması script'lerin içindedir. Dosyaları okumak, riski değerlendirmek ve sana sormak ise Claude'un uyduğu talimatlardır. Claude bir şeyi gözden kaçırabilir: inceleme riski azaltır, garanti vermez. Emin olmadığın bir skill'i kurma.
 
-İnceleme riski azaltır ama garanti vermez: incelemeyi Claude yapar ve bir şeyi gözden kaçırabilir. Emin olmadığın bir skill'i kurma.
+**Neyi senden onay almadan yapar?**
 
-**Sormadan yaptıkları:** Durumu okuyan iki script'i ve kendi rehber dosyalarını okuması izin sorusu çıkarmaz. Bu script'ler kurulu skill'leri ve oturum kayıtlarını okur; her skill'in kaynağında yeni sürüm var mı diye de günde bir kez bakar (yeni kurulan ya da güncellenen skill'e hemen, sen "güncellemelere bak" deyince hepsine). İndirme, kurma ve silme bu kapsamda değildir.
+- Kurulu skill'leri, açılış ayarlarını ve oturum kayıtlarını okur.
+- Kurulu skill'lerin kaynağında yeni sürüm var mı diye her skill için günde bir kez bakar (yeni kurulana hemen, sen "güncellemelere bak" deyince hepsine).
+- Kendi kaydını ve önbelleğini tutar.
+- Sen arama istediğinde arar. Bunun için `skills` npm aracını çalıştırır (ilk seferde npm indirir) ve kısa listedeki depoların yalnızca `SKILL.md` dosyalarını geçici olarak okuyup siler.
+
+Skill indirme, kurma, kapatma, taşıma, güncelleme ve kaldırma her zaman onayını ister. Bunlara ek olarak Claude Code kendi izin sorularını da gösterebilir.
+
+**İncelediği skill'in sözünü dinler mi?** Hayır. İçinde Claude'a yönelik bir talimat görürse uygulamaz, yerini sana gösterir.
 
 **Bilgisayarında nereye yazar?**
 
@@ -220,7 +254,13 @@ flowchart TD
 | Kendi kaydı, önbellek ve yedekler | `~/.claude/skill-yonetici/` |
 | Geçici indirmeler | Sistemin geçici klasöründe, yalnızca sana açık `skill-yonetici-<kullanıcı no>/`; iş bitince silinir |
 
-**Dışarıya ne gider?** Arama sorguların skills.sh'ye (telemetri kapalı) ve web aramasına, depo bilgisi istekleri kimliksiz olarak GitHub'a gider. Özel bir depoda git, kendi kayıtlı kimliğini kullanabilir. İndirmeler, onayladığın kaynaktan ve yalnızca https ile yapılır. Script'ler dosya içeriğini ya da konuşmanı bir yere göndermez. Oturum raporu yerel kayıtlardan yalnızca skill adlarını, sayıları ve zamanları çıkarır.
+**Dışarıya ne gider?**
+
+- Arama sorguların: skills.sh'ye (telemetri kapalı) ve web aramasına.
+- Depo bilgisi istekleri: GitHub'a, kimliksiz. Özel bir depoda git, kendi kayıtlı kimliğini kullanabilir.
+- Script'ler dosya içeriğini ya da konuşmanı bir yere göndermez. İncelenen dosyaları Claude okuduğu için içerikleri, Claude Code'da okunan her dosya gibi kullandığın Claude servisine gider.
+
+İndirmeler yalnızca `https` adreslerinden yapılır.
 
 ## Güncelleme ve kaldırma
 
