@@ -6,7 +6,7 @@ Ne istediğini düz Türkçe yazarsın. skill-yonetici uygun skill'leri arar, se
 
 > v0.2.0, deneme sürümü · macOS'ta denendi · MIT lisansı
 
-[Ne yapar?](#ne-yapar) · [Kurulum](#kurulum) · [Kullanım](#kullanım) · [Nasıl çalışır?](#nasıl-çalışır) · [Güvenlik ve gizlilik](#güvenlik-ve-gizlilik) · [Güncelleme ve kaldırma](#güncelleme-ve-kaldırma) · [Sorun giderme](#sorun-giderme) · [Bilinen sınırlar](#bilinen-sınırlar)
+[Ne yapar?](#ne-yapar) · [`npx skills`'ten farkı](#npx-skillsten-farkı-ne) · [Kurulum](#kurulum) · [Kullanım](#kullanım) · [Nasıl çalışır?](#nasıl-çalışır) · [Güvenlik ve gizlilik](#güvenlik-ve-gizlilik) · [Güncelleme ve kaldırma](#güncelleme-ve-kaldırma) · [Sorun giderme](#sorun-giderme) · [Bilinen sınırlar](#bilinen-sınırlar)
 
 ## Ne yapar?
 
@@ -37,6 +37,31 @@ Risk       : Düşük; ağ çağrısı ve dosya silme yok
 **Skill**, Claude Code'a belli bir işi nasıl yapacağını öğreten bir klasördür: içinde bir talimat dosyası (`SKILL.md`), bazen de script'ler bulunur. Herkes skill yayımlayabilir. Bir skill kurduğunda, Claude'un uyacağı talimatları ve bilgisayarında çalışabilecek kodu da kurmuş olursun.
 
 İçinde ne olduğunu okumak, nereye kurulduğunu hatırlamak ve hangisinin işe yaradığını takip etmek normalde sana kalır. skill-yonetici bu işi üstlenir.
+
+### `npx skills`'ten farkı ne?
+
+[vercel-labs/skills](https://github.com/vercel-labs/skills) (`npx skills`), skill'ler için bir paket yöneticisidir: adını bildiğin skill'i hızlıca kurar. skill-yonetici, **hangisini kuracağına karar vermene ve kurduklarını yönetmene** yardım eder. skills.sh aramasında `npx skills`'i kendisi de kullanır.
+
+**skill-yonetici'nin artıları**
+
+| | skill-yonetici | `npx skills` |
+|---|---|---|
+| 🔍 **Daha geniş arama** | skills.sh, GitHub ve web'de arar; her adayı GitHub linkiyle verir | Yalnızca skills.sh'de arar |
+| 🎯 **İsteğe göre eleme** | İsteğini koşullara ayırır, adayları karşılaştırır, elediklerini nedeniyle yazar | Sonuçları listeler, seçim sana kalır |
+| 📈 **Haftanın öne çıkanları** | GitHub'da en çok yıldız alanlar, skills.sh'de en çok kurulanlar ve yeni yükselenler | Yok |
+| 📖 **Kurmadan önce içini okuma** | Metin dosyalarının hepsini okur; ne yaptığını ve risklerini Türkçe anlatır | skills.sh'deki hazır denetim sonuçlarını gösterir |
+| ✅ **Her kurulumda onay** | Planı gösterir, onaylamadan kurmaz | Claude Code içinde kendi sorularını atlar, yalnızca kritik bulguda durur |
+| ↩️ **Geri alma** | Kaldırmadan ve güncellemeden önce yedek alır, geri getirir | Yedek almaz |
+| ⏸️ **Silmeden kapatma** | Her yerde ya da tek projede | Yok |
+| 📊 **Kullanım raporu** | Hangi skill'ler kullanılmış, hangileri boşuna yer kaplıyor | Yok |
+
+**`npx skills` ne zaman daha uygun?**
+
+- Codex ya da Cursor gibi başka araçlar da kullanıyorsan (70'ten fazla aracı destekler)
+- Ekipçe aynı sürüme sabitlenmek ya da CI'da kurmak istiyorsan (kilit dosyası var)
+- Ne kuracağını biliyor ve yalnızca hız istiyorsan (skill-yonetici dosyaları okuduğu için daha yavaştır ve token harcar)
+
+<sub>Karşılaştırma, `npx skills`'in 23.12.2026 tarihli kaynak koduna ve belgelerine dayanır.</sub>
 
 ## Kurulum
 
