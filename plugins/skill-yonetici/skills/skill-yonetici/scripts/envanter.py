@@ -289,7 +289,7 @@ def _kontrol_et(s: dict, cwd: Path) -> dict:
             return {**temel, "durum": "guncel" if uzak == s["agac"] else "skill-degisti", "yontem": "github-agac"}
         if hata and hata != "github-degil" and "bulunamadı" in hata:
             return {**temel, "durum": "kontrol-edilemedi", "hata": hata}
-    kod, out, err = o.git(["ls-remote", "--", depo, ref], cwd, timeout=20)
+    kod, out, err = o.git(["ls-remote", "--", depo, ref], cwd, timeout=20, ag=True)
     satir = next((x for x in out.splitlines() if x.strip()), "")
     if kod != 0 or not satir:
         return {**temel, "durum": "kontrol-edilemedi", "hata": (err.strip() or "ref bulunamadı")[-200:]}

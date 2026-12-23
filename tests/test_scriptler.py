@@ -5,9 +5,11 @@
 from __future__ import annotations
 
 import gzip
+import http.client
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -22,9 +24,11 @@ SCRIPTLER = Path(os.environ.get("SY_SCRIPTLER") or Path(__file__).resolve().pare
                  / "plugins/skill-yonetici/skills/skill-yonetici/scripts")
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(SCRIPTLER))
+import ara  # noqa: E402
 import envanter  # noqa: E402
 import getir  # noqa: E402
 import ortak as o  # noqa: E402
+import populer  # noqa: E402
 
 
 def yaz(yol: Path, metin: str, calisir: bool = False) -> Path:
@@ -136,6 +140,34 @@ class IzinsizScriptler(Ortam):
         self.script("envanter", "--proje", self.proje)
         self.assertFalse(self.iz.exists())
 
+    def test_eksik_dosya_bahanesiyle_komut_calismaz(self):
+        """Kısmi klon gibi görünen projede git, eksik .gitignore'u projenin core.sshCommand'ıyla indirmeye kalkar."""
+        self.git("init", "-q")
+        yaz(self.proje / ".gitignore", "gizli/\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "ilk")
+        oid = self.git("rev-parse", ":.gitignore").strip()
+        self.git("update-index", "--skip-worktree", ".gitignore")
+        (self.proje / ".gitignore").unlink()
+        (self.proje / ".git" / "objects" / oid[:2] / oid[2:]).unlink()
+        kanca = yaz(self.kok / "ssh.sh", f'#!/bin/sh\ntouch "{self.iz}"\nexit 1\n', True)
+        for ad, deger in (("core.repositoryFormatVersion", "1"), ("extensions.partialClone", "origin"),
+                          ("remote.origin.url", "ssh://git@example.invalid/a/b"), ("remote.origin.promisor", "true"),
+                          ("core.sshCommand", kanca)):
+            self.git("config", ad, deger)
+        skill_yaz(self.proje / ".claude" / "skills" / "s", "s")
+        self.script("envanter", "--proje", self.proje)
+        self.assertFalse(self.iz.exists())
+        # İkinci engel: eksik dosya indirmeyi kapatma ayarını tanımayan eski git'te de ağ kapalıdır
+        self.git("config", "protocol.ssh.allow", "always")
+        self.git("config", "protocol.ext.allow", "always")
+        for adres in ("origin", f"ext::sh -c touch% {self.iz}"):
+            kod, _, _ = o.git(["ls-remote", adres], self.proje)
+            self.assertNotEqual(kod, 0)
+            self.assertFalse(self.iz.exists(), adres)
+        o.git(["ls-remote", "origin"], self.proje, ag=True)  # düzenek gerçekten komut çalıştırabiliyor
+        self.assertTrue(self.iz.exists())
+
 
 class AdDogrulama(Ortam):
     def test_skills_disina_cikan_ad_reddedilir(self):
@@ -159,6 +191,54 @@ class AdDogrulama(Ortam):
         c = self.islem("kaldir", "--ad", "onemli", "--yer", "proje", beklenen=1)
         self.assertIn("proje dışını", c["hata"])
         self.assertTrue((self.ev / "Belgeler" / "onemli" / "not.txt").exists())
+
+    def test_core_worktree_symlink_kontrolunu_atlatamaz(self):
+        yaz(self.ev / "Belgeler" / "onemli" / "not.txt", "x")
+        self.git("init", "-q")
+        self.git("config", "core.worktree", "/")
+        (self.proje / ".claude").mkdir()
+        (self.proje / ".claude" / "skills").symlink_to(self.ev / "Belgeler")
+        c = self.islem("kaldir", "--ad", "onemli", "--yer", "proje", beklenen=1)
+        self.assertIn("proje dışını", c["hata"])
+        self.assertTrue((self.ev / "Belgeler" / "onemli" / "not.txt").exists())
+
+    def test_skills_symlinkli_projede_kapatilabilir(self):
+        ortak = self.kok / "ortak-skills"
+        ortak.mkdir()
+        (self.proje / ".claude").mkdir()
+        (self.proje / ".claude" / "skills").symlink_to(ortak)
+        skill_yaz(self.claude / "skills" / "x", "x")
+        self.islem("ayar", "--ad", "x", "--acilis", "kapali", "--hedef", "proje")
+        self.assertEqual(self.override(self.proje_ayar, "x"), "off")
+        klasor = self.indir(skill_yaz(self.kok / "kaynak" / "y", "y"))
+        self.islem("kur", "--kaynak-klasor", klasor, "--kapsam", "global", "--acilis", "kapali", "--kapali-proje", self.proje)
+        self.assertEqual(list(ortak.iterdir()), [])
+
+    def test_claude_klasoru_disari_cikan_projeye_ayar_yazilmaz(self):
+        baska = self.kok / "baska"
+        baska.mkdir()
+        (self.proje / ".claude").symlink_to(baska)
+        skill_yaz(self.claude / "skills" / "x", "x")
+        c = self.islem("ayar", "--ad", "x", "--acilis", "kapali", "--hedef", "proje", beklenen=1)
+        self.assertIn("proje dışını", c["hata"])
+        self.assertEqual(list(baska.iterdir()), [])
+
+    def test_ayar_klasor_adini_skill_adina_cevirir(self):
+        skill_yaz(self.claude / "skills" / "pr-araci", "pr-review")
+        c = self.islem("ayar", "--ad", "pr-araci", "--acilis", "kapali", "--hedef", "global")
+        self.assertEqual(self.override(self.global_ayar, "pr-review"), "off")
+        self.assertIsNone(self.override(self.global_ayar, "pr-araci"))
+        self.assertTrue(any("klasör adı" in u for u in c["uyarilar"]))
+        # Klasör adı başka bir skill'in adıysa sormadan birini seçme
+        skill_yaz(self.claude / "skills" / "diger", "pr-araci")
+        c = self.islem("ayar", "--ad", "pr-araci", "--acilis", "kapali", "--hedef", "global", beklenen=1)
+        self.assertIn("birden çok skill", c["hata"])
+        self.islem("ayar", "--ad", "pr-araci", "--acilis", "kapali", "--hedef", "global", "--zorla")
+        self.assertEqual(self.override(self.global_ayar, "pr-araci"), "off")
+
+    def test_ayrilmis_ad_kurulmaz(self):
+        c = self.script("getir", skill_yaz(self.kok / "kaynak" / "synced", "synced"))
+        self.assertEqual(c["skills"][0]["durum"], "reddedildi")
 
 
 class Npx(Ortam):
@@ -211,6 +291,12 @@ class GeciciKlasor(Ortam):
         self.islem("temizle", "--klasor", klasor)
         self.assertFalse(klasor.exists())
 
+    def test_temizle_symlink_koku_izlemez(self):
+        yaz(self.kok / "belgeler" / "onemli" / "not.txt", "x")
+        (self.tmp / o.gecici_kok().name).symlink_to(self.kok / "belgeler")
+        self.assertIn("güvenli değil", self.islem("temizle", "--hepsi", beklenen=1)["hata"])
+        self.assertTrue((self.kok / "belgeler" / "onemli" / "not.txt").exists())
+
 
 class KurKaldir(Ortam):
     def kur(self, ad="x", kapsam="global", acilis="ben-cagirinca", *ek, proje=None, govde="Merhaba.\n"):
@@ -227,6 +313,15 @@ class KurKaldir(Ortam):
         self.islem("geri-getir", "--ad", "x")
         self.assertTrue((yol / "SKILL.md").exists())
         self.assertEqual(self.override(self.global_ayar, "x"), "user-invocable-only")
+
+    def test_skills_adli_skill_tasinir_ve_kaldirilir(self):
+        self.kur("skills")
+        self.islem("tasi", "--ad", "skills", "--nereden", "global", "--nereye", "proje-kisisel")
+        self.assertFalse((self.claude / "skills" / "skills").exists())
+        self.assertTrue((self.proje / ".claude/skills/skills/SKILL.md").exists())
+        self.islem("kaldir", "--ad", "skills", "--yer", "proje")
+        self.assertFalse((self.proje / ".claude/skills/skills").exists())
+        self.assertTrue((self.proje / ".claude/skills").is_dir())
 
     def test_indirildikten_sonra_degisen_kurulmaz(self):
         klasor = self.indir(skill_yaz(self.kok / "kaynak" / "x", "x"))
@@ -436,6 +531,54 @@ class Getir(Ortam):
         self.assertEqual(kod, 1)
         self.assertIn("sınırını aştı", err)
 
+    @unittest.skipUnless(hasattr(signal, "SIGHUP"), "yalnızca Unix")
+    def test_script_durdurulunca_git_de_durur(self):
+        for sinyal in (signal.SIGTERM, signal.SIGHUP):
+            no = self.kok / f"pid-{sinyal}"
+            yaz(self.bin / "git", f'#!/bin/sh\necho $$ > "{no}.tmp"\nmv "{no}.tmp" "{no}"\nexec sleep 60\n', True)
+            p = subprocess.Popen([sys.executable, "-I", str(SCRIPTLER / "getir.py"), "https://example.invalid/a/b", "--liste"],
+                                 env=self.env, cwd=self.proje, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 preexec_fn=lambda: [signal.signal(s, signal.SIG_DFL) for s in (signal.SIGTERM, signal.SIGHUP)])
+            self.addCleanup(p.wait)
+            self.addCleanup(p.kill)
+            self.assertTrue(self.bekle(no.exists), "sahte git başlamadı")
+            pid = int(no.read_text())
+            p.send_signal(sinyal)
+            self.assertEqual(p.wait(20), 128 + sinyal)
+            durdu = self.bekle(lambda: not self.yasiyor(pid))
+            if not durdu:
+                os.kill(pid, signal.SIGKILL)
+            self.assertTrue(durdu, "git sahipsiz kaldı")
+            self.assertEqual(list((self.tmp / o.gecici_kok().name).iterdir()), [])  # geçici klasör de silindi
+
+    @staticmethod
+    def bekle(kosul, sure=10) -> bool:
+        bitis = time.monotonic() + sure
+        while time.monotonic() < bitis:
+            if kosul():
+                return True
+            time.sleep(0.05)
+        return False
+
+    @staticmethod
+    def yasiyor(pid: int) -> bool:
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+
+    @unittest.skipUnless(os.name == "posix", "yalnızca Unix")
+    def test_git_tek_dosya_siniri_isletim_sisteminde(self):
+        """Üst süreç zorla öldürülse de git'in yazacağı dosya sınırlı kalır."""
+        yaz(self.bin / "git", f'#!/bin/sh\nhead -c 300000 /dev/zero > "{self.kok}/cikti"\n', True)
+        eski = os.environ["PATH"]
+        os.environ["PATH"] = self.env["PATH"]
+        self.addCleanup(os.environ.__setitem__, "PATH", eski)
+        kod, _, _ = o.git(["x"], self.proje, disk_siniri=100_000)
+        self.assertNotEqual(kod, 0)
+        self.assertLessEqual((self.kok / "cikti").stat().st_size, 100_000)
+
     def test_kesilen_fark_bildirilir(self):
         eski, yeni = skill_yaz(self.kok / "e", "x"), skill_yaz(self.kok / "y", "x")
         for i in range(8):
@@ -447,6 +590,174 @@ class Getir(Ortam):
         self.assertIn("dev.md", k["gosterilmeyen_dosyalar"])
         eksik = set(k["kesilen_dosyalar"]) | set(k["gosterilmeyen_dosyalar"])
         self.assertEqual(eksik, set(k["eklenen"]))
+
+
+class GithubArama(Ortam):
+    @staticmethod
+    def depo(ad, yildiz, **ek):
+        return {"full_name": ad, "html_url": f"https://github.com/{ad}", "stargazers_count": yildiz, "description": None,
+                "pushed_at": "2026-12-01T00:00:00Z", **ek}
+
+    def api(self, *yanitlar):
+        self.yollar = []
+        sira = iter(yanitlar)
+
+        def sahte(yol, zaman_asimi=15):
+            self.yollar.append(yol)
+            return next(sira)
+        asil, o.github_api = o.github_api, sahte
+        self.addCleanup(setattr, o, "github_api", asil)
+
+    def test_birlesir_ve_yildiza_gore_siralanir(self):
+        self.api(({"items": [self.depo("a/x", 5), self.depo("b/y", 90, archived=True)]}, None),
+                 ({"items": [self.depo("a/x", 5), self.depo("c/z", 40)], "incomplete_results": True}, None), (None, "sınır doldu"))
+        r = ara.github_ara("pull request & review", "ornek")
+        self.assertEqual([(d["depo"], d["arsivlenmis"]) for d in r["sonuclar"]], [("b/y", True), ("c/z", False), ("a/x", False)])
+        self.assertEqual(r["sonuclar"][0]["github"], "https://github.com/b/y")
+        self.assertEqual(len(r["uyarilar"]), 2)
+        self.assertIn("pull+request+%26+review+topic%3Aagent-skills+user%3Aornek", self.yollar[0])
+
+    def test_hic_okunamazsa_hata(self):
+        self.api(*[(None, "sınır doldu")] * 3)
+        with self.assertRaises(o.Hata):
+            ara.github_ara("test", None)
+        with self.assertRaises(o.Hata):
+            ara.github_ara("test", "a b")
+
+    def test_skills_sh_sonucu_github_linki_tasir(self):
+        r = ara.cozumle("ornek/depo@skill 5 installs\n└ https://skills.sh/ornek/depo/skill\nornek.com@diger\n└ https://skills.sh/x\n")
+        self.assertEqual([s["github"] for s in r["sonuclar"]], ["https://github.com/ornek/depo", None])
+
+
+class Populer(Ortam):
+    """Ağa çıkmaz: sayfa() örnek HTML döndürür. Örnekler gerçek sayfaların yapısını izler."""
+
+    @staticmethod
+    def makale(depo, aciklama, donem, toplam="1,234"):
+        kazanc = f"<span>{donem}</span>" if donem else ""
+        return (f'<article class="Box-row"><h2 class="h3"><a data-x="{{&quot;a&quot;}}" href="/{depo}" class="Link">x</a></h2>'
+                f'<p class="col-9 color-fg-muted my-1">{aciklama}</p>'
+                f'<a href="/{depo}/stargazers" class="Link"><svg><path d="M8"></path></svg>\n {toplam}</a>{kazanc}</article>')
+
+    @staticmethod
+    def skills_sh(liste):
+        akis = '59:["$","$L67",null,{"initialSkills":' + json.dumps(liste) + ',"allTimeTotal":5}]'
+        orta = len(akis) // 2  # gerçek sayfada liste birden çok parçaya bölünüyor
+        return "".join(f"<script>self.__next_f.push([1,{json.dumps(p)}])</script>" for p in (akis[:orta], akis[orta:]))
+
+    @staticmethod
+    def kayit(ad, toplam, haftalar, **ek):
+        return {"source": f"ornek/{ad}", "skillId": ad, "name": ad, "installs": toplam, "weeklyInstalls": haftalar, **ek}
+
+    def sayfalar(self, **harita):
+        def sahte(url):
+            govde = harita["skills"] if url == populer.SKILLS_SH else harita.get("trend", {}).get(url.split("/")[-1], "")
+            if isinstance(govde, Exception):
+                raise govde
+            return govde
+        asil, populer.sayfa = populer.sayfa, sahte
+        self.addCleanup(setattr, populer, "sayfa", asil)
+
+    def test_haftanin_yildizlari(self):
+        self.sayfalar(skills=self.skills_sh([self.kayit("arac", 9, [1] * 8)]), trend={
+            "trending?since=weekly": self.makale("a/skills", "Agent &amp; <b>kit</b>", "1,200 stars this week")
+            + self.makale("b/oyun", "Bir oyun", "9,000 stars this week") + self.makale("c/skill-x", "", None),
+            "python?since=weekly": self.makale("ornek/arac", "Video", "3,000 stars this week") + self.makale("a/skills", "Agent &amp; <b>kit</b>", "1,200 stars this week"),
+            "shell?since=weekly": o.Hata("kapalı")})
+        r = populer.yildiz("hafta", None, 20)
+        self.assertEqual([(d["depo"], d["donem_yildizi"]) for d in r["skill_depolari"]],
+                         [("ornek/arac", 3000), ("a/skills", 1200), ("c/skill-x", None)])  # ilki adıyla değil skills.sh ile tanınır
+        self.assertEqual(" ".join(r["skill_depolari"][1]["aciklama"].split()), "Agent & kit")
+        self.assertEqual(r["skill_depolari"][1]["toplam_yildiz"], 1234)
+        self.assertEqual([d["depo"] for d in r["diger_depolar"]], ["b/oyun"])
+        self.assertTrue(any("kapalı" in u for u in r["uyarilar"]))
+        self.assertEqual([d["depo"] for d in populer.yildiz("hafta", "VIDEO", 20)["skill_depolari"]], ["ornek/arac"])
+
+    def test_kurulum_siralari(self):
+        self.sayfalar(skills=self.skills_sh([
+            self.kayit("eski", 9000, [900, 800, 700, 600, 500, 400, 300, 200], isOfficial=True),
+            self.kayit("yukselen", 1000, [0, 0, 0, 10, 100, 200, 300, 350]),
+            self.kayit("olu", 5000, [0, 0, 0, 0, 0, 0, 0, 1])]))
+        adlar = lambda *a: [s["skill"] for s in populer.kurulum(*a)["sonuclar"]]  # noqa: E731
+        self.assertEqual(adlar("toplam", False, None, 20), ["eski", "olu", "yukselen"])
+        self.assertEqual(adlar("hafta", False, None, 20), ["yukselen", "eski", "olu"])  # son değer = son hafta
+        self.assertEqual(adlar("yeni", False, None, 20), ["yukselen"])
+        self.assertEqual(adlar("hafta", True, None, 20), ["eski"])
+        self.assertEqual(adlar("hafta", False, "OLU", 20), ["olu"])
+        self.assertEqual(adlar("toplam", False, None, 1), ["eski"])
+
+    def test_sayfa_yapisi_degisirse_hata(self):
+        for govde in ("", "<html></html>", self.skills_sh([]), self.skills_sh([{"ad": "x"}])):
+            self.sayfalar(skills=govde)
+            with self.assertRaises(o.Hata):
+                populer.kurulum("hafta", False, None, 20)
+            with self.assertRaises(o.Hata):  # trend sayfaları boş
+                populer.yildiz("hafta", None, 20)
+
+    def test_haftalik_veri_yoksa_siralanmaz(self):
+        alansiz = {k: v for k, v in self.kayit("a", 9, []).items() if k != "weeklyInstalls"}
+        self.sayfalar(skills=self.skills_sh([alansiz, {**alansiz, "skillId": "b"}]))
+        for sirala in ("hafta", "yeni"):
+            with self.assertRaisesRegex(o.Hata, "haftalık"):
+                populer.kurulum(sirala, False, None, 20)
+        self.assertEqual(populer.kurulum("toplam", False, None, 20)["eslesen"], 2)
+        # Hafta sayısı değişirse "yeni" hesaplanamaz, "hafta" çalışır
+        self.sayfalar(skills=self.skills_sh([self.kayit("a", 9, [1] * 12)]))
+        with self.assertRaisesRegex(o.Hata, "haftalık"):
+            populer.kurulum("yeni", False, None, 20)
+        self.assertEqual(populer.kurulum("hafta", False, None, 20)["uyarilar"], [])
+        # Yalnızca bir kısmında yoksa uyarı
+        self.sayfalar(skills=self.skills_sh([self.kayit("a", 9, [1] * 8), alansiz]))
+        self.assertIn("1 skill", populer.kurulum("hafta", False, None, 20)["uyarilar"][0])
+
+    def test_donem_yildizi_okunamazsa_siralanmaz(self):
+        self.sayfalar(skills=self.skills_sh([self.kayit("a", 9, [1] * 8)]), trend={
+            "trending?since=weekly": self.makale("a/skills", "x", "1,200 stars since Monday") + self.makale("b/skills", "y", None)})
+        with self.assertRaisesRegex(o.Hata, "dönem yıldızı"):
+            populer.yildiz("hafta", None, 20)
+
+    def test_aciklamadaki_sahte_sayac_sayilmaz(self):
+        d = populer.trend_coz(self.makale("a/skills", "999,999 stars this week", "7,614 stars this week"), "hafta")
+        self.assertEqual(d[0]["donem_yildizi"], 7614)
+        d = populer.trend_coz(self.makale("a/skills", "999,999 stars this week", None), "hafta")
+        self.assertIsNone(d[0]["donem_yildizi"])
+
+    def test_cok_kelimeli_konu(self):
+        self.sayfalar(skills=self.skills_sh([self.kayit("code-review", 9, [1] * 8), self.kayit("code_style", 5, [1] * 8)]))
+        adlar = lambda k: [s["skill"] for s in populer.kurulum("toplam", False, k, 20)["sonuclar"]]  # noqa: E731
+        for k in ("code review", "Code-Review", "review  code"):
+            self.assertEqual(adlar(k), ["code-review"], k)
+        self.assertEqual(adlar("code style"), ["code_style"])
+        self.assertEqual(adlar("code"), ["code-review", "code_style"])
+
+    def test_sayfa_hatalari(self):
+        class Yanit:
+            def __init__(self, govde):
+                self.govde = govde
+
+            def open(self, istek, timeout):
+                return self
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+            def read(self, n):
+                if isinstance(self.govde, Exception):
+                    raise self.govde
+                return self.govde[:n]
+        asil = populer.urllib.request.build_opener
+        self.addCleanup(setattr, populer.urllib.request, "build_opener", asil)
+        for govde in (http.client.IncompleteRead(b"yarim"), ConnectionResetError("koptu"), b"x" * (populer.LIMIT_SAYFA + 1)):
+            populer.urllib.request.build_opener = lambda *a, g=govde: Yanit(g)
+            with self.assertRaises(o.Hata):
+                populer.sayfa(populer.SKILLS_SH)
+        kullanilan = []
+        populer.urllib.request.build_opener = lambda *a: kullanilan.extend(a) or Yanit("tamam ş".encode())
+        self.assertEqual(populer.sayfa(populer.SKILLS_SH), "tamam ş")
+        self.assertEqual(kullanilan, [getir._YalnizcaHttps])  # https dışına yönlendirme reddedilir
 
 
 class RiskTarama(Ortam):
@@ -510,6 +821,15 @@ class Envanter(Ortam):
         c = self.script("envanter")
         self.assertEqual([s["ad"] for s in c["skills"]], ["iki"])
         self.assertTrue(any("2 hesap" in u for u in c["uyarilar"]))
+
+    def test_yorumlu_acilis_ayari_okunur(self):
+        for i, ek in enumerate(("disable-model-invocation: true\n  # yalnızca elle\n", "disable-model-invocation: true  # elle\n",
+                                "# not\ndisable-model-invocation: true\n")):
+            fm = o.on_bilgi_oku(skill_yaz(self.kok / f"s{i}", "s", ek) / "SKILL.md")
+            self.assertIs(fm["disable-model-invocation"], True, ek)
+            self.assertNotIn("_taninmayan", fm)
+        fm = o.on_bilgi_oku(skill_yaz(self.kok / "s9", "s", "when_to_use: C# ve F #1\n  devam\n") / "SKILL.md")
+        self.assertEqual(fm["when_to_use"], "C# ve F #1 devam")
 
     def test_guncelleme_yalnizca_yeni_skilli_sorar(self):
         sorulan = []

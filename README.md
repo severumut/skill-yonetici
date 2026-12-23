@@ -4,7 +4,7 @@
 
 Ne istediğini düz Türkçe yazarsın. skill-yonetici uygun skill'leri arar, seçtiğinin bütün dosyalarını okur, ne yaptığını ve risklerini anlatır, onaylarsan kurar. Sonrasında kapatır, taşır, günceller, kaldırır ve geri getirir. Hepsi tek komutla.
 
-> v0.1.0, deneme sürümü · macOS'ta denendi · MIT lisansı
+> v0.2.0, deneme sürümü · macOS'ta denendi · MIT lisansı
 
 [Ne yapar?](#ne-yapar) · [Kurulum](#kurulum) · [Kullanım](#kullanım) · [Nasıl çalışır?](#nasıl-çalışır) · [Güvenlik ve gizlilik](#güvenlik-ve-gizlilik) · [Güncelleme ve kaldırma](#güncelleme-ve-kaldırma) · [Sorun giderme](#sorun-giderme) · [Bilinen sınırlar](#bilinen-sınırlar)
 
@@ -12,7 +12,8 @@ Ne istediğini düz Türkçe yazarsın. skill-yonetici uygun skill'leri arar, se
 
 | | Sen istersin | O yapar |
 |---|---|---|
-| **Bul** | "Swift kodumu gözden geçiren bir skill bul" | skills.sh'de ve web'de arar, adayları tabloda karşılaştırır, elediklerini nedeniyle yazar |
+| **Bul** | "PR'ları gözden geçiren bir skill bul" | skills.sh'de, GitHub'da ve web'de arar, adayları GitHub linkleriyle tabloda karşılaştırır, elediklerini nedeniyle yazar |
+| **Keşfet** | "Bu hafta en çok yıldız alan skill'ler hangileri?" | Haftanın öne çıkanlarını, en çok kurulanları ve yeni yükselenleri listeler |
 | **İncele** | "Şu linkteki skill'i anlat, kurma" | Bütün dosyalarını okur; ne yaptığını, kaynağını, risklerini ve ihtiyaçlarını bir kartta özetler |
 | **Kur** | Bir GitHub/GitLab linki, zip/tar adresi ya da yerel klasör | İnceler, nerede ve nasıl çalışacağını sorar, planı onaylatır, kurar |
 | **Yönet** | "find-skills'i bu projede kapat" | Listeler, kapatır, taşır, yedekleyip kaldırır, geri getirir |
@@ -46,7 +47,7 @@ Risk       : Düşük; ağ çağrısı ve dosya silme yok
 | Claude Code 2.1.129 veya üstü | Skill'leri açma ve kapatma ayarı | `claude --version` |
 | Python 3.12 veya üstü | Script'ler (ek paket gerekmez) | `python3 --version` |
 | git | GitHub ve GitLab'dan indirme | `git --version` |
-| Node.js (isteğe bağlı) | skills.sh araması; yoksa web'de arar | `npx --version` |
+| Node.js (isteğe bağlı) | skills.sh araması; yoksa GitHub ve web'de arar | `npx --version` |
 
 macOS'un kendi `python3`'ü eskidir. 3.12'den küçükse:
 
@@ -105,11 +106,51 @@ Tek komut var. Boş yazarsan menü açılır, arkasına isteğini yazarsan doğr
 
 ### Örnekler
 
-Skill aramak:
+#### Skill bul
+
+Yapılacak işi söylemen yeterli:
 
 ```
-/skill-yonetici:skill-yonetici Swift kodumu gözden geçiren bir skill bul
+/skill-yonetici:skill-yonetici PR'ları gözden geçiren bir skill bul
 ```
+
+Tam olarak ne istediğini biliyorsan ayrıntı ver. İsteğini koşullara ayırır, adayların hangi koşulu karşılayıp hangisini karşılamadığını gösterir:
+
+```
+/skill-yonetici:skill-yonetici Next.js projemde Playwright ile uçtan uca test yazan, TypeScript kullanan bir skill bul
+```
+
+Yalnızca güvendiğin bir yayıncıda arayabilirsin:
+
+```
+/skill-yonetici:skill-yonetici sadece anthropics'in skill'leri içinde sunum hazırlayan var mı
+```
+
+#### Popüler olanları keşfet
+
+Ne aradığını bilmiyorsan öne çıkanlara baktır. Bugün, bu hafta ya da bu ay en çok yıldız alanlar:
+
+```
+/skill-yonetici:skill-yonetici bu hafta en çok yıldız alan skill'ler hangileri
+```
+
+Son hafta en çok kurulanlar ya da yeni çıkıp hızla yükselenler:
+
+```
+/skill-yonetici:skill-yonetici geçen hafta en çok kurulan 10 skill'i göster
+```
+
+```
+/skill-yonetici:skill-yonetici yeni çıkıp hızla yükselen skill'ler neler
+```
+
+Popülerliği konuyla birleştirmek:
+
+```
+/skill-yonetici:skill-yonetici bu ay öne çıkan tasarım skill'leri
+```
+
+#### İncele ve kur
 
 Linkten kurmak (`sahip/depo`, skills.sh sayfası, GitLab linki, zip/tar adresi ve yerel klasör de olur):
 
@@ -123,7 +164,9 @@ Kurmadan yalnızca anlattırmak:
 /skill-yonetici:skill-yonetici anthropics/skills içindeki pdf skill'ini anlat, kurma
 ```
 
-Kurulu olanları görmek:
+#### Kurulu olanları yönet
+
+Listelemek:
 
 ```
 /skill-yonetici:skill-yonetici kurulu skill'lerimi listele
@@ -193,9 +236,12 @@ flowchart TD
 
 ### 1. Arar ve eler
 
-- İki koldan arar: `find-skills` skill'inin arama adımları (skills.sh) ve kendi web araştırması. `find-skills` kurulu değilse kurmayı önerir; istemezsen onsuz arar.
+- Ayrıntılı bir istekte önce koşulları çıkarır (iş, teknoloji, kısıt), birkaç farklı sorgu dener ve adayları her koşula göre işaretler.
+- İki koldan arar: `find-skills` skill'inin arama adımları (skills.sh) ve kendi web araştırması. `find-skills` kurulu değilse kurmayı önerir; istemezsen aynı aramaları onsuz yapar.
+- Üç yere birden bakar: skills.sh, GitHub depoları ve web. Her adayı GitHub linkiyle verir.
 - skills.sh sonuçlarında `find-skills`'in eşiklerini uygular. Bugünkü sürümde bunlar en az 1.000 kurulum ve 100 GitHub yıldızı. Arşivlenmiş depoları, kopyaları ve GitHub dışındaki kaynakları da eler.
 - Elediklerini nedenine göre gruplayıp gösterir. Yüksek kurulum sayısını tek başına güven işareti saymaz.
+- Popüler listelerde yıldızları GitHub'ın trend sayfalarından, kurulumları skills.sh'den alır. Bunlar bütün skill'leri değil, o listelere girenleri gösterir. Yıldız depoya verildiği için içinde gerçekten skill olup olmadığına da bakar.
 
 ### 2. İnceler
 
@@ -256,7 +302,7 @@ Skill indirme, kurma, kapatma, taşıma, güncelleme ve kaldırma her zaman onay
 
 **Dışarıya ne gider?**
 
-- Arama sorguların: skills.sh'ye (telemetri kapalı) ve web aramasına.
+- Arama sorguların: skills.sh'ye (telemetri kapalı), GitHub'a (kimliksiz) ve web aramasına. Popüler listelerde yalnızca GitHub ve skills.sh sayfaları açılır, aradığın kelime gönderilmez.
 - Depo bilgisi istekleri: GitHub'a, kimliksiz. Özel bir depoda git, kendi kayıtlı kimliğini kullanabilir.
 - Script'ler dosya içeriğini ya da konuşmanı bir yere göndermez. İncelenen dosyaları Claude okuduğu için içerikleri, Claude Code'da okunan her dosya gibi kullandığın Claude servisine gider.
 
@@ -286,11 +332,13 @@ Kurduğu skill'ler, kayıtlar ve yedekler yerinde kalır.
 |---|---|
 | Komut listede yok | `/reload-plugins` yaz ya da yeni oturum aç |
 | "Python 3.12 ya da üstü gerekli" | `brew install python` ile kur, `python3 --version` ile kontrol et |
-| "npx bulunamadı" | Node.js kur ya da "find-skills olmadan araştır" seçeneğini kullan |
+| Popüler liste okunamadı | GitHub ya da skills.sh sayfası değişmiş olabilir; plugin'i güncelle, sürüyorsa issue aç |
+| "npx bulunamadı" | Node.js kur. Kurmazsan skills.sh'de aranmaz; GitHub ve web araması yine çalışır |
 | Kurduğun skill görünmüyor | `/reload-skills` yaz; "Kapalı" kurulduysa menüden aç |
 | "SSH adresleri kabul edilmez" | Aynı deponun `https://` adresini ver |
 | "Geçici klasör güvenli değil" | Aynı adda başkasına ait ya da başkalarının yazabildiği bir klasör var; `TMPDIR`'i sana özel bir klasöre ayarla |
 | "Yedek geri açılamıyor" | Hiçbir şey silinmedi; skill'in içinde yedeklenemeyen bir dosya olabilir, nedeni mesajda yazar |
+| "GitHub arama sınırı doldu" | Kimliksiz sınır dakikada 10 aramadır; bir dakika sonra yeniden dene |
 | "GitHub API saatlik sınırı doldu" | Kimliksiz sınır saatte 60 istektir; bir süre sonra yeniden dene |
 | Plugin kurulurken GitHub'a erişilemiyor | Terminalde `git ls-remote https://github.com/severumut/skill-yonetici` çalışıyor mu bak |
 

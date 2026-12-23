@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from contextlib import contextmanager
 from datetime import datetime
@@ -29,6 +30,7 @@ if sys.version_info < (3, 12):  # tarfile'ın güvenli açma filtresi (filter="d
 
 NPX_SKILLS = "skills@1.10.1"  # find-skills'in arama adımı için sabitlenmiş sürüm
 AD_DESENI = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+AYRILMIS_ADLAR = {"synced"}  # ~/.claude/skills altında Claude Code'un kendi klasörü
 LIMIT_INDIRME = 10 * 1024 * 1024  # indirilen arşiv
 LIMIT_ACILMIS = 25 * 1024 * 1024  # bir skill'in toplam boyutu
 LIMIT_DOSYA = 1000  # bir skill'deki dosya sayısı
@@ -246,9 +248,10 @@ KAPALI_TIRNAK = re.compile(r"""^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*')\s*(?:#.*)?$""
 def _duz_deger(deger: str):
     if deger.startswith("[") and deger.endswith("]"):
         return [x.strip().strip("'\"") for x in deger[1:-1].split(",") if x.strip()]
-    if deger.lower() in ("true", "yes"):
+    yorumsuz = re.split(r"\s#", deger, maxsplit=1)[0].strip().lower()
+    if yorumsuz in ("true", "yes"):
         return True
-    if deger.lower() in ("false", "no"):
+    if yorumsuz in ("false", "no"):
         return False
     return deger
 
@@ -327,7 +330,8 @@ def on_bilgi_oku(skill_md: Path) -> dict:
                 i = j
             continue
         i += 1
-        while i < len(govde) and govde[i].startswith((" ", "\t")) and govde[i].strip():  # alt satıra taşan düz değer
+        # alt satıra taşan düz değer; yorum satırı YAML'da değeri bitirir
+        while i < len(govde) and govde[i].startswith((" ", "\t")) and govde[i].strip() and not govde[i].lstrip().startswith("#"):
             deger += " " + govde[i].strip()
             i += 1
         sonuc[anahtar] = _duz_deger(deger)
@@ -347,6 +351,11 @@ def metin_degeri(v) -> str:
     return json.dumps(v, ensure_ascii=False)
 
 
+def ad_uygun(ad: str) -> bool:
+    """Kurulacak skill'in klasör adı olabilir mi."""
+    return bool(AD_DESENI.match(ad)) and ad.casefold() not in AYRILMIS_ADLAR
+
+
 def slug(s: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")
 
@@ -356,9 +365,10 @@ def slug(s: str) -> str:
 # Proje klasörünün kendi git ayarları ve klona gömülmüş sahte bir git dizini komut çalıştıramasın.
 GIT_GUVENLI = [
     "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "safe.bareRepository=explicit",
-    "-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "protocol.ssh.allow=always",
 ]
-# ssh yalnızca kullanıcının kendi url.<ssh>.insteadOf ayarı https adresini çevirdiğinde kullanılır; adres hep https verilir.
+# Yalnızca ag=True çağrılarında açılan protokoller. ssh, kullanıcının kendi url.<ssh>.insteadOf ayarı https adresini
+# çevirdiğinde kullanılır; adres hep https verilir.
+GIT_AG = "https:ssh"
 
 
 def _klasor_boyutu(k: Path) -> int:
@@ -380,17 +390,62 @@ def _durdur(p: subprocess.Popen) -> None:
     p.communicate()
 
 
-def git(args: list[str], cwd: Path | str, timeout: int = 30, girdi: str | None = None, disk_siniri: int | None = None):
-    """(kod, stdout, stderr). disk_siniri verilirse cwd bu boyutu aşınca git durdurulur."""
-    ortam = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_LFS_SKIP_SMUDGE": "1", "GIT_ASKPASS": "true"}
+@contextmanager
+def _sinyalde_dur():
+    """git ayrı bir oturumda çalışır, bu sürece gelen durdurma sinyalini almaz. Sinyali istisnaya çevir ki git de durdurulsun."""
+    eski = {}
+    if threading.current_thread() is threading.main_thread():
+        def dur(no, _):
+            raise SystemExit(128 + no)
+        for s in (getattr(signal, a, None) for a in ("SIGTERM", "SIGHUP")):
+            if s is not None and signal.getsignal(s) is signal.SIG_DFL:
+                eski[s] = signal.signal(s, dur)
     try:
-        p = subprocess.Popen(
-            ["git", *GIT_GUVENLI, *args], cwd=str(cwd), env=ortam, start_new_session=True,
-            stdin=subprocess.PIPE if girdi is not None else subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, encoding="utf-8", errors="surrogateescape",
-        )
-    except OSError as e:
-        return 1, "", str(e)
+        yield
+    finally:
+        for s, e in eski.items():
+            signal.signal(s, e)
+
+
+def _dosya_siniri(bayt: int | None):
+    """Bu süreç zorla (SIGKILL) öldürülürse git'in yazabileceği dosyayı işletim sistemi sınırlasın."""
+    if not bayt or os.name != "posix":
+        return None
+    import resource
+    ust = resource.getrlimit(resource.RLIMIT_FSIZE)[1]
+    sinir = bayt if ust == resource.RLIM_INFINITY else min(bayt, ust)
+    return lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (sinir, sinir))
+
+
+def git(args: list[str], cwd: Path | str, timeout: int = 30, girdi: str | None = None, disk_siniri: int | None = None,
+        ag: bool = False):
+    """(kod, stdout, stderr). disk_siniri verilirse cwd bu boyutu aşınca git durdurulur.
+
+    ag=True yalnızca indirme ve uzak depoya sorma içindir. Proje klasöründe kullanma: projenin .git/config'i, eksik
+    bir dosyayı indirme bahanesiyle core.sshCommand gibi ayarlardan komut çalıştırabilir."""
+    ortam = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_LFS_SKIP_SMUDGE": "1", "GIT_ASKPASS": "true",
+             # Ortam değişkeni: -c protocol.allow'u projenin protocol.<ad>.allow ayarı ezebilir, bunu ezemez
+             "GIT_ALLOW_PROTOCOL": GIT_AG if ag else "kapali"}
+    if not ag:
+        ortam["GIT_NO_LAZY_FETCH"] = "1"  # eski git bunu tanımaz; orada kapalı protokoller korur
+    with _sinyalde_dur():
+        try:
+            p = subprocess.Popen(
+                ["git", *GIT_GUVENLI, *args], cwd=str(cwd), env=ortam, start_new_session=True,
+                stdin=subprocess.PIPE if girdi is not None else subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="surrogateescape",
+                preexec_fn=_dosya_siniri(disk_siniri),
+            )
+        except OSError as e:
+            return 1, "", str(e)
+        try:
+            return _git_bekle(p, cwd, timeout, girdi, disk_siniri)
+        except BaseException:
+            _durdur(p)
+            raise
+
+
+def _git_bekle(p: subprocess.Popen, cwd: Path | str, timeout: int, girdi: str | None, disk_siniri: int | None):
     bitis = time.monotonic() + timeout
     while True:
         kalan = bitis - time.monotonic()
@@ -405,9 +460,6 @@ def git(args: list[str], cwd: Path | str, timeout: int = 30, girdi: str | None =
                 _durdur(p)
                 return 1, "", f"indirilen veri {boyut_metni(disk_siniri)} sınırını aştı, durduruldu"
             continue
-        except BaseException:
-            _durdur(p)
-            raise
         if disk_siniri and _klasor_boyutu(Path(cwd)) > disk_siniri:
             return 1, "", f"indirilen veri {boyut_metni(disk_siniri)} sınırını aştı"
         return p.returncode, out, err
@@ -848,6 +900,7 @@ def github_ayir(depo: str | None):
 
 def github_api(yol: str, zaman_asimi: int = 15):
     """(veri, hata). Kimlik bilgisi göndermez; kimliksiz sınır saatte 60 istektir."""
+    import http.client
     import urllib.error
     import urllib.request
     istek = urllib.request.Request("https://api.github.com" + yol, headers={
@@ -858,7 +911,9 @@ def github_api(yol: str, zaman_asimi: int = 15):
             return json.loads(r.read(5 * 1024 * 1024).decode("utf-8")), None
     except urllib.error.HTTPError as e:
         if e.code in (403, 429) and e.headers.get("X-RateLimit-Remaining") == "0":
+            if e.headers.get("X-RateLimit-Resource") == "search":
+                return None, "GitHub arama sınırı doldu (kimliksiz 10 arama/dakika); bir dakika sonra tekrar denenebilir"
             return None, "GitHub API saatlik sınırı doldu (kimliksiz 60 istek/saat); bir süre sonra tekrar denenebilir"
         return None, f"GitHub API {e.code} döndü"
-    except (urllib.error.URLError, OSError, ValueError) as e:
+    except (OSError, http.client.HTTPException, ValueError) as e:
         return None, f"GitHub API'ye ulaşılamadı: {e}"

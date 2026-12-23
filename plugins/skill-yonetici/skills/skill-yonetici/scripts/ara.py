@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""skill-yonetici: find-skills'in arama adımı (npx skills find), telemetri kapalı ve sürüm sabit.
+"""skill-yonetici: skill araması. Varsayılan: find-skills'in arama adımı (npx skills find), telemetri kapalı ve sürüm sabit.
+--github: GitHub'da skill depolarını arar (kimliksiz API).
 
-Sorgu skills.sh'ye gider. Sorguya şirket içi proje, müşteri ya da kişi adı yazılmaz.
+Sorgu skills.sh'ye, --github ile GitHub'a gider. Sorguya şirket içi proje, müşteri ya da kişi adı yazılmaz.
 Hiçbir şey kurmaz. Ham çıktıdaki her sonuç satırı ya "sonuclar"a ya da "taninmayan_satirlar"a girer;
 böylece elenen her aday sayılabilir. Çıktıdaki skills.sh bağlantısı sayısı sonuç sayısıyla karşılaştırılır,
 tutmazsa "uyarilar"a yazılır.
 
 Kullanım:
   ara.py "sorgu kelimeleri" [--owner SAHIP] [--ham]
+  ara.py "sorgu kelimeleri" --github [--owner SAHIP]
 """
 from __future__ import annotations
 
@@ -16,6 +18,7 @@ import os
 import re
 import subprocess
 import sys
+import urllib.parse
 
 sys.dont_write_bytecode = True  # skill klasörüne __pycache__ yazılmasın
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -29,6 +32,8 @@ URL = re.compile(r"^[└`|\\-]*\s*(?P<url>https?://\S+)$")
 SKILLS_SH_URL = re.compile(r"^└\s*https://skills\.sh/\S+$")
 GITHUB = re.compile(r"^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$")  # GitHub sahip adında nokta olmaz
 ALAN_ADI = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.(?:[a-z]{2,}|xn--[a-z0-9-]{2,})(?::\d+)?$", re.I)
+GITHUB_SAHIP = re.compile(r"^[A-Za-z0-9-]+$")
+GITHUB_EKLERI = ("topic:agent-skills", "topic:claude-skills", "skill in:name,description,topics")
 DIGER = re.compile(r"^[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+$")
 KISMI = re.compile(r'^(?:No skills matched every term in ".*"\. Partial matches:|Partial matches \(some terms of ".*"\):)$')
 BILINEN = (re.compile(r"^Install with\b"), re.compile(r"^No skills found", re.I), re.compile(r"^Searching", re.I), KISMI)
@@ -77,7 +82,8 @@ def cozumle(cikti: str) -> dict:
             sonuclar.append({"sira": len(sonuclar) + 1, "kaynak": m.group("kaynak"), "kaynak_turu": tur,
                              "skill": m.group("skill"), "kurulum_metin": metin or "0",
                              "kurulum": kurulum_sayisi(metin) if metin else 0,
-                             "eslesme": "kismi" if kismi else "tam", "url": None})
+                             "eslesme": "kismi" if kismi else "tam", "url": None,
+                             "github": f"https://github.com/{m.group('kaynak')}" if tur == "github" else None})
             continue
         u = URL.match(satir)
         if u and sonuclar and sonuclar[-1]["url"] is None:
@@ -115,16 +121,45 @@ def ara(sorgu: str, sahip: str | None) -> dict:
             **c, "_ham": cikti}
 
 
+def github_ara(sorgu: str, sahip: str | None) -> dict:
+    """Sorguyu üç süzgeçle arar, depoları birleştirip yıldıza göre sıralar. Sonuç depodur, skill değil."""
+    if sahip and not GITHUB_SAHIP.match(sahip):
+        raise o.Hata("Geçersiz GitHub sahip adı")
+    depolar, uyarilar, okunan = {}, [], 0
+    for ek in GITHUB_EKLERI:
+        q = f"{sorgu} {ek}" + (f" user:{sahip}" if sahip else "")
+        veri, hata = o.github_api("/search/repositories?" + urllib.parse.urlencode({"q": q, "sort": "stars", "per_page": 20}))
+        if hata:
+            uyarilar.append(f"{ek}: {hata}")
+            continue
+        okunan += 1
+        if veri.get("incomplete_results"):
+            uyarilar.append(f"{ek}: GitHub aramayı yarıda kesti, sonuç eksik olabilir")
+        for r in veri.get("items") or []:
+            depolar[r["full_name"]] = {"depo": r["full_name"], "github": r["html_url"], "yildiz": r["stargazers_count"],
+                                       "aciklama": (r.get("description") or "")[:300], "son_push": (r.get("pushed_at") or "")[:10],
+                                       "arsivlenmis": bool(r.get("archived")), "fork": bool(r.get("fork"))}
+    if not okunan:
+        raise o.Hata("GitHub'da aranamadı: " + "; ".join(uyarilar))
+    sirali = sorted(depolar.values(), key=lambda d: -d["yildiz"])
+    return {"arama": "github", "sonuc_sayisi": len(sirali), "sonuclar": sirali, "uyarilar": uyarilar,
+            "kapsam": "Her süzgeçte en çok yıldızlı 20 depo. İçinde SKILL.md olduğu getir.py --liste ile doğrulanır."}
+
+
 def main() -> int:
-    ap = argparse.ArgumentParser(description="npx skills find (telemetri kapalı, sürüm sabit). Hiçbir şey kurmaz.")
+    ap = argparse.ArgumentParser(description="Skill araması: npx skills find (telemetri kapalı, sürüm sabit) ya da --github. Hiçbir şey kurmaz.")
     ap.add_argument("sorgu")
     ap.add_argument("--owner", help="Yalnızca bu GitHub sahibinin skill'leri")
     ap.add_argument("--ham", action="store_true", help="Ham çıktıyı da ekle (eşdeğerlik testi için)")
+    ap.add_argument("--github", action="store_true", help="skills.sh yerine GitHub depolarında ara")
     a = ap.parse_args()
     if not a.sorgu.strip():
         o.cikti({"hata": "Sorgu boş"})
         return 1
     try:
+        if a.github:
+            o.cikti(github_ara(a.sorgu.strip(), a.owner))
+            return 0
         s = ara(a.sorgu.strip(), a.owner)
     except o.Hata as e:
         o.cikti({"hata": str(e)})

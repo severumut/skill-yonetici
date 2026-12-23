@@ -1,7 +1,7 @@
 {
   "name": "skill-yonetici",
-  "version": "0.1.0",
-  "description": "Claude Code skill'lerini bulur, güvenlik açısından inceler, kurar, kaldırır, kapatır, günceller ve oturumdaki kullanımı raporlar. Türkçe konuşur, sormadan hiçbir şey indirmez ya da kurmaz.",
+  "version": "0.2.0",
+  "description": "Claude Code skill'lerini bulur, haftanın öne çıkanlarını gösterir, güvenlik açısından inceler, kurar, kaldırır, kapatır, günceller ve oturumdaki kullanımı raporlar. Türkçe konuşur, sormadan skill indirmez ya da kurmaz.",
   "author": { "name": "severumut" },
   "homepage": "https://github.com/severumut/skill-yonetici#readme",
   "repository": "https://github.com/severumut/skill-yonetici",

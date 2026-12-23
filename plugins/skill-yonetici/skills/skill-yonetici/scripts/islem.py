@@ -68,7 +68,7 @@ def ayar_dosyasi(b: Baglam, yer: str, proje: Path | None = None) -> Path:
 
 def ad_dogrula(ad: str) -> str:
     """--ad bir yola eklenir; skills klasörünün dışını ya da tamamını gösteremeyecek tek bir ad olmalı."""
-    if not ad.strip() or ad.startswith(".") or ad.casefold() == "synced" or re.search(r"[/\\\x00-\x1f]", ad):
+    if not ad.strip() or ad.startswith(".") or ad.casefold() in o.AYRILMIS_ADLAR or re.search(r"[/\\\x00-\x1f]", ad):
         raise o.Hata(f"Geçersiz skill adı: {ad[:80]!r}. Envanterdeki klasör adını (dizin_adi) ver.")
     return ad
 
@@ -82,16 +82,24 @@ def yer_dogrula(b: Baglam, yer: str) -> Path | None:
         raise o.Hata(f"Proje klasörü bulunamadı: {p}")
     if o.ev_ya_da_claude_mi(p, b.claude):
         raise o.Hata("Çalışma klasörü bir proje değil (ev klasörü). Projeyi açıp skill'i orada çağır ya da 'Her yerde' seç.")
-    kok = b.git_kok if b.git_kok and p.is_relative_to(b.git_kok) else p
-    if not (p / ".claude" / "skills").resolve().is_relative_to(kok):
-        raise o.Hata("Projenin .claude/skills klasörü proje dışını gösteren bir symlink; işlem yapılmadı.")
+    proje_icinde_mi(p, ".claude/skills")
     return p
 
 
-def proje_dogrula(b: Baglam, p: Path, ekip: bool = False) -> None:
+def proje_icinde_mi(p: Path, alt: str) -> None:
+    # Kök git'e sorulmaz: projenin core.worktree ayarı onu istediği klasör gibi gösterebilir
+    kok = next((d for d in (p, *p.parents) if (d / ".git").exists()), p)
+    if not (p / alt).resolve().is_relative_to(kok):
+        raise o.Hata(f"Projenin {alt} klasörü proje dışını gösteren bir symlink; işlem yapılmadı.")
+
+
+def proje_dogrula(b: Baglam, p: Path, ekip: bool = False, yalniz_ayar: bool = False) -> None:
+    """yalniz_ayar: işlem .claude/skills'e dokunmuyor, yalnızca .claude/settings.local.json'a yazıyor."""
     if not p.is_dir():
         raise o.Hata(f"Proje klasörü bulunamadı: {p}")
-    if p == b.proje:
+    if yalniz_ayar:
+        proje_icinde_mi(p, ".claude")
+    elif p == b.proje:
         yer_dogrula(b, "proje")
     if o.ev_ya_da_claude_mi(p, b.claude):
         raise o.Hata("Çalışma klasörü bir proje değil (ev klasörü). Projeyi açıp skill'i orada çağır ya da 'Her yerde' seç.")
@@ -192,7 +200,7 @@ def kaynak_dogrula(yol: str):
         raise o.Hata("Skill symlink içeriyor; kurulmaz")
     if bilgi["boyut"] > o.LIMIT_ACILMIS or bilgi["dosya_sayisi"] > o.LIMIT_DOSYA:
         raise o.Hata("Skill boyut ya da dosya sayısı sınırını aşıyor")
-    if not (kaynak / "SKILL.md").is_file() or not o.AD_DESENI.match(kaynak.name):
+    if not (kaynak / "SKILL.md").is_file() or not o.ad_uygun(kaynak.name):
         raise o.Hata("Skill klasörü geçersiz (SKILL.md yok ya da ad uygun değil)")
     return kaynak, manifest, m, bilgi
 
@@ -264,7 +272,7 @@ def plan_kur(b: Baglam, a) -> None:
         yer, proje = "global", None
         if a.kapali_proje:
             for p in a.kapali_proje:
-                proje_dogrula(b, Path(p).expanduser().resolve())
+                proje_dogrula(b, Path(p).expanduser().resolve(), yalniz_ayar=True)
     else:
         proje_dogrula(b, b.proje, ekip=a.kapsam == "proje-ekip")
         yer, proje = "proje", b.proje
@@ -362,7 +370,18 @@ def plan_ayar(b: Baglam, a) -> None:
     ad = a.ad
     if ":" in ad:
         raise o.Hata("Plugin skill'leri bu ayarla yönetilmez; plugin'in tamamı /plugin ile kapatılabilir.")
-    bulunan = [s for s in envanter.tara(b.claude, b.proje)["skills"] if s["ad"] == ad]
+    hepsi = envanter.tara(b.claude, b.proje)["skills"]
+    bulunan = [s for s in hepsi if s["ad"] == ad]
+    # --ad klasör adı da olabilir; ayar ise SKILL.md'deki adla yazılır
+    klasorden = sorted({s["ad"] for s in hepsi if s["dizin_adi"] == ad and s["ad"] != ad and s["yer"] != "plugin"})
+    if klasorden and not a.zorla:
+        if bulunan or len(klasorden) > 1:
+            adlar = ([ad] if bulunan else []) + klasorden
+            raise o.Hata(f"'{ad}' birden çok skill'e uyuyor: {', '.join(adlar)}. Birinin adı, başkasının klasör adı aynı. "
+                         f"Klasördekini kendi adıyla ver; adı '{ad}' olan için --zorla ekle.")
+        ad = klasorden[0]
+        bulunan = [s for s in hepsi if s["ad"] == ad]
+        b.uyarilar.append(f"'{a.ad}' klasör adı; ayar skill'in kendi adıyla yazılıyor: '{ad}'")
     if not bulunan and not a.zorla:
         raise o.Hata(f"'{ad}' adında kurulu bir skill bulunamadı (yazım?). Yine de yazmak için --zorla.")
     if any(s["yer"] == "claude.ai" for s in bulunan):
@@ -371,7 +390,7 @@ def plan_ayar(b: Baglam, a) -> None:
         b.uyarilar.append("Skill'in kendi dosyasında disable-model-invocation: true var; Claude yine de kendiliğinden açmayabilir.")
     proje = None
     if a.hedef == "proje":
-        proje_dogrula(b, b.proje)
+        proje_dogrula(b, b.proje, yalniz_ayar=True)
         proje = b.proje
     acilis_adimlari(b, ad, a.hedef, proje, a.acilis)
     if not b.adimlar:
@@ -639,6 +658,8 @@ def plan_ilk_kullanim(b: Baglam, a) -> None:
 
 def plan_temizle(b: Baglam, a) -> None:
     kok = o.gecici_kok()
+    if os.path.lexists(kok):
+        o.gecici_kok_dogrula()  # başkasının koyduğu bir symlink, silmeyi başka bir klasöre yönlendirmesin
     if a.klasor:
         hedefler = [Path(a.klasor).expanduser().resolve()]
     elif a.hepsi:
@@ -781,7 +802,7 @@ def u_yedekle(x: dict, b: Baglam) -> None:
 def u_sil(x: dict, b: Baglam) -> None:
     p = Path(x["yol"])
     # Silmeden hemen önce son kontrol: beklenen klasörün doğrudan içindeki tek bir öğe
-    if ".." in p.parts or p.parent != Path(x["kok"]) or p.name.casefold() in ("", "skills", "synced"):
+    if ".." in p.parts or p.parent != Path(x["kok"]) or p.name.casefold() in ("", *o.AYRILMIS_ADLAR):
         raise o.Hata(f"Beklenmeyen yol, silinmedi: {p}")
     if p.is_symlink():
         p.unlink()

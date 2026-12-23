@@ -54,7 +54,7 @@ GUVENLI_C = [
 
 
 def g(args: list[str], cwd: Path, timeout: int = 120, girdi: str | None = None):
-    return o.git(GUVENLI_C + args, cwd, timeout=timeout, girdi=girdi, disk_siniri=LIMIT_GIT)
+    return o.git(GUVENLI_C + args, cwd, timeout=timeout, girdi=girdi, disk_siniri=LIMIT_GIT, ag=True)
 
 
 # ---------------------------------------------------------------- kaynağı çözme
@@ -622,7 +622,7 @@ def isle(k: dict, gecici: Path, a) -> dict:
             neden = f"adı UTF-8 olmayan {s['bozuk_ad']} dosya içeriyor"
         elif s["dosya_sayisi"] > o.LIMIT_DOSYA:
             neden = f"{s['dosya_sayisi']} dosya içeriyor; sınır {o.LIMIT_DOSYA}"
-        elif not o.AD_DESENI.match(s["ad"]):
+        elif not o.ad_uygun(s["ad"]):
             neden = f"adı klasör adı olarak kullanılamaz: {s['ad'][:80]!r}"
         elif s["ad"] in adlar:
             neden = "aynı adla başka bir skill de seçildi"

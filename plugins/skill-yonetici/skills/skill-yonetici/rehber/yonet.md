@@ -25,7 +25,7 @@ Nereden geldiğine göre:
 - **Plugin skill'i:** tek tek kaldırılamaz ya da kapatılamaz (`skillOverrides` plugin skill'lerini etkilemez). Plugin'in tamamını `/plugin` ile kapatmayı öner. `kurulus` plugin'leri kuruluşun yöneticisi yönetir.
 - **npx skills ile kurulmuş:** her yerde kuruluysa `npx skills remove` ile kaldırılır; planda görünür. Projede kuruluysa yalnızca `.claude/skills` altındaki bağlantı silinir; `.agents/skills/<ad>` ve `skills-lock.json` yerinde kalır, bunu kullanıcıya söyle. Projenin klasöründe npx çalıştırma: npx, projenin `node_modules` klasöründeki kodu çalıştırabilir.
 
-`--ad` klasör adıdır (envanterde `dizin_adi`). Script "Geçersiz skill adı" ya da "Beklenmeyen yol" derse etrafından dolaşma, kullanıcıya ilet.
+`--ad` klasör adıdır (envanterde `dizin_adi`). `ayar` skill'in kendi adını (`ad`) da kabul eder; verilen değer iki skill'e uyarsa durur, hatadaki yolu kullanıcıya sorarak izle. Script "Geçersiz skill adı" ya da "Beklenmeyen yol" derse etrafından dolaşma, kullanıcıya ilet.
 
 **Geri getir:** `python3 -I "$S/envanter.py" --proje "$P"` çıktısındaki `yedekler` listesini göster (ad, yer, tarih, neden). Seçilen için `islem.py geri-getir --yedek <arsiv>`. Yedek, skill'i eski yerine ve eski açılış ayarlarıyla geri koyar. `--ad <ad>` yalnızca her yerdeki ve bu projedeki yedeklere bakar: en yenisini seçer, ikisinde de yedek varsa listeyi döndürüp seçtirir.
 
